@@ -5,11 +5,24 @@ from pdf_engine import build_pdf_bytes, pdf_page_to_image
 st.set_page_config(page_title="AI TPT Worksheet Factory", page_icon="📄", layout="wide")
 st.title("📄 AI Worksheet Factory (8.5x11\" US Letter)")
 
+DEFAULT_MODELS = [
+    "gemini-4-hydrogen",
+    "gemini-3.8-flash",
+    "gemini-3.5-flash-lite",
+]
+
 # --- Sidebar: ตั้งค่า ---
 with st.sidebar:
     st.header("1. ตั้งค่า API & การออกแบบ")
-    api_key = st.text_input("Gemini API Key", type="password")
-    
+    default_api_key = ""
+    try:
+        default_api_key = st.secrets.get("GEMINI_API_KEY", "")
+    except Exception:
+        default_api_key = ""
+
+    api_key = st.text_input("Gemini API Key", value=default_api_key, type="password").strip()
+    model_choice = st.selectbox("โมเดล Gemini (Free Tier)", DEFAULT_MODELS, index=0)
+
     st.divider()
     st.subheader("รูปแบบกระดาษ (ปรับได้ทันที)")
     font_choice = st.selectbox("เลือกฟอนต์ (Font)", ["Helvetica", "Times-Roman", "Courier"])
@@ -30,51 +43,74 @@ with tab1:
         if not api_key:
             st.error("กรุณาใส่ Gemini API Key ในแถบด้านซ้ายก่อนครับ")
         else:
-            with st.spinner("Gemini กำลังวิเคราะห์โจทย์และเขียน TPT SEO..."):
-                design = analyze_and_design_tpt(api_key, topic, grade, difficulty)
-                st.session_state["design"] = design
-                st.success("ออกแบบเสร็จสมบูรณ์!")
+            try:
+                with st.spinner("Gemini กำลังวิเคราะห์โจทย์และเขียน TPT SEO..."):
+                    design = analyze_and_design_tpt(api_key, topic, grade, difficulty, model=model_choice)
+                    st.session_state["design"] = design
+                    st.session_state.pop("full_pdf", None)
+                    st.success("ออกแบบเสร็จสมบูรณ์!")
+            except Exception as e:
+                st.error(f"เกิดข้อผิดพลาดจาก Gemini API: {e}")
 
     if "design" in st.session_state:
         d = st.session_state["design"]
         st.subheader("📌 ข้อมูลสำหรับลงขายบน Teachers Pay Teachers (TPT)")
-        st.text_input("TPT Title (ชื่อเรื่อง)", d["tpt_title"])
-        st.text_input("Subtitle (คำโปรยรอง)", d["tpt_subtitle"])
-        st.text_area("Product Description (คำอธิบายสินค้า)", d["tpt_description"], height=200)
-        st.info(f"🎨 **คำแนะนำสไตล์ใบงานจาก AI:** {d['recommended_style']}")
+        st.text_input("TPT Title (ชื่อเรื่อง)", d.get("tpt_title", ""))
+        st.text_input("Subtitle (คำโปรยรอง)", d.get("tpt_subtitle", ""))
+        st.text_area("Product Description (คำอธิบายสินค้า)", d.get("tpt_description", ""), height=200)
+        st.info(f"🎨 **คำแนะนำสไตล์ใบงานจาก AI:** {d.get('recommended_style', '')}")
 
 with tab2:
     if "design" not in st.session_state:
         st.warning("กรุณากดออกแบบในแท็บที่ 1 ก่อนครับ")
     else:
         d = st.session_state["design"]
-        sample_page = [{"page_num": 1, "questions": d["sample_questions"]}]
-        
-        sample_pdf = build_pdf_bytes(d, sample_page, font_choice, border_choice, bw_mode, include_keys=True)
-        
-        col_p1, col_p2 = st.columns(2)
-        with col_p1:
-            st.caption("📄 ตัวอย่างใบงาน (หน้าโจทย์)")
-            st.image(pdf_page_to_image(sample_pdf, page_index=0), use_container_width=True)
-        with col_p2:
-            st.caption("🔑 ตัวอย่างเฉลย (เขียนทับหน้าเดิม)")
-            st.image(pdf_page_to_image(sample_pdf, page_index=1), use_container_width=True)
+        sample_page = [{"page_num": 1, "questions": d.get("sample_questions", [])}]
+
+        try:
+            sample_pdf = build_pdf_bytes(d, sample_page, font_choice, border_choice, bw_mode, include_keys=True)
+
+            col_p1, col_p2 = st.columns(2)
+            with col_p1:
+                st.caption("📄 ตัวอย่างใบงาน (หน้าโจทย์)")
+                st.image(pdf_page_to_image(sample_pdf, page_index=0), use_container_width=True)
+            with col_p2:
+                st.caption("🔑 ตัวอย่างเฉลย (เขียนทับหน้าเดิม)")
+                st.image(pdf_page_to_image(sample_pdf, page_index=1), use_container_width=True)
+        except Exception as e:
+            st.error(f"ไม่สามารถสร้างภาพพรีวิวได้: {e}")
 
 with tab3:
     if "design" not in st.session_state:
         st.warning("กรุณากดออกแบบในแท็บที่ 1 ก่อนครับ")
     else:
         target_pages = st.slider("จำนวนหน้าที่ต้องการสร้างเพิ่ม (ไม่รวมหน้าเฉลย)", min_value=1, max_value=100, value=10)
-        
+
         if st.button(f"🏭 สร้างใบงานชุดเต็ม {target_pages} หน้า + เฉลย"):
-            with st.spinner(f"กำลังให้ Gemini สร้างโจทย์ {target_pages} หน้า (ไม่ซ้ำกัน)..."):
-                all_pages = generate_bulk_pages(api_key, st.session_state["design"], target_pages)
-                full_pdf = build_pdf_bytes(
-                    st.session_state["design"], all_pages,
-                    font_choice, border_choice, bw_mode, include_keys
-                )
-                st.session_state["full_pdf"] = full_pdf
-                st.success(f"สร้างไฟล์ PDF ขนาด 8.5x11\" จำนวน {target_pages * (2 if include_keys else 1)} หน้า สำเร็จ!")
+            if not api_key:
+                st.error("กรุณาใส่ Gemini API Key ในแถบด้านซ้ายก่อนครับ")
+            else:
+                try:
+                    with st.spinner(f"กำลังให้ Gemini สร้างโจทย์ {target_pages} หน้า (ไม่ซ้ำกัน)..."):
+                        all_pages = generate_bulk_pages(
+                            api_key,
+                            st.session_state["design"],
+                            target_pages,
+                            model=model_choice,
+                        )
+                        full_pdf = build_pdf_bytes(
+                            st.session_state["design"],
+                            all_pages,
+                            font_choice,
+                            border_choice,
+                            bw_mode,
+                            include_keys,
+                        )
+                        st.session_state["full_pdf"] = full_pdf
+                        total_pdf_pages = len(all_pages) * (2 if include_keys else 1)
+                        st.success(f"สร้างไฟล์ PDF ขนาด 8.5x11\" จำนวน {total_pdf_pages} หน้า สำเร็จ!")
+                except Exception as e:
+                    st.error(f"สร้างชุดใบงานไม่สำเร็จ: {e}")
 
         if "full_pdf" in st.session_state:
             st.download_button(
@@ -82,5 +118,5 @@ with tab3:
                 data=st.session_state["full_pdf"],
                 file_name="TPT_Worksheet_Pack_8.5x11.pdf",
                 mime="application/pdf",
-                type="primary"
+                type="primary",
             )
