@@ -10,6 +10,14 @@ VISUAL_MODES = [
     "sub_visual",
 ]
 
+BORDER_CYCLE = [
+    "Double Classic",
+    "Rounded Frame",
+    "Dashed Doodle",
+    "Corner Dots",
+    "Scallop / Dotted",
+]
+
 DEFAULT_ASSETS = [
     "lion",
     "elephant",
@@ -22,6 +30,14 @@ DEFAULT_ASSETS = [
     "fox",
     "turtle",
 ]
+
+SUBTYPES_BY_MODE = {
+    "counting_objects": ["count_write", "circle_number", "how_many_box", "match_total"],
+    "more_or_less": ["circle_more", "circle_fewer", "diff_how_many", "pick_group"],
+    "compare_gt_lt": ["compare_sign", "circle_greater", "circle_less", "equal_or_not"],
+    "add_visual": ["add_horizontal", "add_missing_b", "add_missing_a", "add_compare_sum"],
+    "sub_visual": ["sub_horizontal", "sub_take_away", "sub_missing", "sub_check_left"],
+}
 
 
 def clean_asset_label(raw_name: str) -> str:
@@ -69,6 +85,105 @@ def _page_mode_for_index(base_mode: str, page_idx: int, variety_mode: str, page_
     return cycle[page_idx % len(cycle)]
 
 
+def _pick_border(rng: random.Random, last_border: str | None) -> str:
+    choices = [b for b in BORDER_CYCLE if b != last_border]
+    return rng.choice(choices) if choices else BORDER_CYCLE[0]
+
+
+def _pick_subtype(rng: random.Random, mode: str, page_idx: int, variety_mode: str) -> str:
+    pool = SUBTYPES_BY_MODE.get(mode, ["count_write"])
+    if variety_mode == "Classic Only":
+        return pool[0]
+    if variety_mode == "Balanced Variety":
+        return pool[(page_idx // 2) % len(pool)]
+    return rng.choice(pool)
+
+
+def _build_question(rng: random.Random, mode: str, subtype: str, asset: str, max_count: int, max_sum: int) -> dict:
+    if mode == "counting_objects":
+        cnt = rng.randint(1, max_count)
+        if subtype == "circle_number":
+            opts = sorted({cnt, max(1, (cnt % max_count) + 1), max(1, ((cnt + 2) % max_count) + 1)})
+            q = f"Circle ({asset}): {' / '.join(map(str, opts))}"
+        elif subtype == "how_many_box":
+            q = f"How many {asset}? [___]"
+        elif subtype == "match_total":
+            q = f"Match {asset} total: ___"
+        else:
+            q = f"Count {asset}:"
+        return {"q": q, "a": str(cnt), "kind": "count", "vals": {"asset": asset, "count": cnt}}
+
+    if mode == "more_or_less":
+        a_cnt = rng.randint(1, max_count)
+        b_cnt = rng.randint(1, max_count)
+        while b_cnt == a_cnt:
+            b_cnt = rng.randint(1, max_count)
+        if subtype == "diff_how_many":
+            q = f"Difference ({asset}): |A - B| = ___"
+            a = str(abs(a_cnt - b_cnt))
+        elif subtype == "pick_group":
+            ask_more = rng.choice([True, False])
+            q = f"Pick {'bigger' if ask_more else 'smaller'} ({asset}):"
+            a = "A" if (a_cnt > b_cnt if ask_more else a_cnt < b_cnt) else "B"
+        else:
+            ask_more = subtype != "circle_fewer" and (subtype == "circle_more" or rng.choice([True, False]))
+            q = f"Circle {'more' if ask_more else 'fewer'} ({asset}):"
+            a = "A" if (a_cnt > b_cnt if ask_more else a_cnt < b_cnt) else "B"
+        return {"q": q, "a": a, "kind": "compare_pair", "vals": {"asset": asset, "a": a_cnt, "b": b_cnt}}
+
+    if mode == "compare_gt_lt":
+        a_cnt = rng.randint(1, max_count)
+        b_cnt = rng.randint(1, max_count)
+        if subtype == "circle_greater":
+            q = f"Greater ({asset}): A or B?"
+            a = "A" if a_cnt > b_cnt else ("B" if b_cnt > a_cnt else "=")
+        elif subtype == "circle_less":
+            q = f"Less ({asset}): A or B?"
+            a = "A" if a_cnt < b_cnt else ("B" if b_cnt < a_cnt else "=")
+        elif subtype == "equal_or_not":
+            q = f"Same amount ({asset})? Y/N"
+            a = "Y" if a_cnt == b_cnt else "N"
+        else:
+            q = f"Compare ({asset}): A ___ B"
+            a = ">" if a_cnt > b_cnt else ("<" if a_cnt < b_cnt else "=")
+        return {"q": q, "a": a, "kind": "compare_pair", "vals": {"asset": asset, "a": a_cnt, "b": b_cnt}}
+
+    if mode == "sub_visual":
+        total = rng.randint(2, max_sum)
+        take = rng.randint(1, total - 1)
+        ans = total - take
+        if subtype == "sub_missing":
+            q = f"{total} - ___ = {ans} ({asset})"
+            a = str(take)
+        elif subtype == "sub_take_away":
+            q = f"Take {take} from {total} ({asset}): ___"
+            a = str(ans)
+        elif subtype == "sub_check_left":
+            q = f"Left ({asset}): {total} - {take} = ___"
+            a = str(ans)
+        else:
+            q = f"{total} - {take} = ___ ({asset})"
+            a = str(ans)
+        return {"q": q, "a": a, "kind": "sub_pair", "vals": {"asset": asset, "a": total, "b": take}}
+
+    a_num = rng.randint(1, max_sum - 1)
+    b_num = rng.randint(1, max_sum - a_num)
+    total = a_num + b_num
+    if subtype == "add_missing_b":
+        q = f"{a_num} + ___ = {total} ({asset})"
+        a = str(b_num)
+    elif subtype == "add_missing_a":
+        q = f"___ + {b_num} = {total} ({asset})"
+        a = str(a_num)
+    elif subtype == "add_compare_sum":
+        q = f"Total ({asset}): {a_num} and {b_num} = ___"
+        a = str(total)
+    else:
+        q = f"{a_num} + {b_num} = ___ ({asset})"
+        a = str(total)
+    return {"q": q, "a": a, "kind": "add_pair", "vals": {"asset": asset, "a": a_num, "b": b_num}}
+
+
 def generate_pages_python(
     design_data: dict,
     num_pages: int,
@@ -79,6 +194,7 @@ def generate_pages_python(
     asset_names: list[str] | None = None,
     category_label: str = "general",
     items_per_page: int = 12,
+    exclude_questions: set | list | None = None,
 ) -> list[dict]:
     rng = random.Random(seed)
     cleaned_assets = [clean_asset_label(n) for n in (asset_names or []) if clean_asset_label(n)]
@@ -92,74 +208,55 @@ def generate_pages_python(
 
     base_mode = _detect_mode_from_design(design_data or {}, visual_mode)
     page_plan = (design_data or {}).get("page_plan")
+    excluded_global = set(exclude_questions or ())
 
     pages = []
     used_signatures = set()
+    last_border = None
 
     for p_idx in range(max(1, int(num_pages))):
         mode = _page_mode_for_index(base_mode, p_idx, variety_mode, page_plan)
+        subtype = _pick_subtype(rng, mode, p_idx, variety_mode)
+        border = _pick_border(rng, last_border)
+        last_border = border
+        layout = "grid_2x6" if p_idx % 3 != 1 else ("grid_2x5_feature" if p_idx % 3 == 1 else "compact_3x4")
+
         questions = []
         page_seen = set()
 
         for _ in range(items_per_page):
-            for _attempt in range(25):
+            chosen = None
+            for _attempt in range(40):
                 asset = rng.choice(cleaned_assets)
-                if mode == "counting_objects":
-                    cnt = rng.randint(1, max_count)
-                    q = f"Count {asset}:"
-                    a = str(cnt)
-                    kind = "count"
-                    vals = {"asset": asset, "count": cnt}
-                elif mode == "more_or_less":
-                    a_cnt = rng.randint(1, max_count)
-                    b_cnt = rng.randint(1, max_count)
-                    while b_cnt == a_cnt:
-                        b_cnt = rng.randint(1, max_count)
-                    ask_more = rng.choice([True, False])
-                    q = f"Circle {'more' if ask_more else 'fewer'} ({asset}):"
-                    a = "A" if (a_cnt > b_cnt if ask_more else a_cnt < b_cnt) else "B"
-                    kind = "compare_pair"
-                    vals = {"asset": asset, "a": a_cnt, "b": b_cnt}
-                elif mode == "compare_gt_lt":
-                    a_cnt = rng.randint(1, max_count)
-                    b_cnt = rng.randint(1, max_count)
-                    q = f"Compare ({asset}): A ___ B"
-                    a = ">" if a_cnt > b_cnt else ("<" if a_cnt < b_cnt else "=")
-                    kind = "compare_pair"
-                    vals = {"asset": asset, "a": a_cnt, "b": b_cnt}
-                elif mode == "sub_visual":
-                    total = rng.randint(2, max_sum)
-                    take = rng.randint(1, total - 1)
-                    q = f"{total} - {take} = ___ ({asset})"
-                    a = str(total - take)
-                    kind = "sub_pair"
-                    vals = {"asset": asset, "a": total, "b": take}
-                else:
-                    a_num = rng.randint(1, max_sum - 1)
-                    b_num = rng.randint(1, max_sum - a_num)
-                    q = f"{a_num} + {b_num} = ___ ({asset})"
-                    a = str(a_num + b_num)
-                    kind = "add_pair"
-                    vals = {"asset": asset, "a": a_num, "b": b_num}
+                item = _build_question(rng, mode, subtype, asset, max_count, max_sum)
+                sig = (mode, item["q"], item["a"])
+                q_key = (item["q"], item["a"])
 
-                sig = (mode, q, a)
-                if sig not in page_seen and (variety_mode != "High Variety" or sig not in used_signatures):
-                    page_seen.add(sig)
-                    used_signatures.add(sig)
-                    questions.append({"q": q, "a": a, "kind": kind, "vals": vals})
-                    break
-            else:
-                cnt = rng.randint(1, max_count)
-                questions.append({
-                    "q": f"Count {asset}:",
-                    "a": str(cnt),
-                    "kind": "count",
-                    "vals": {"asset": asset, "count": cnt},
-                })
+                if sig in page_seen:
+                    continue
+                if variety_mode == "High Variety" and sig in used_signatures:
+                    continue
+                if q_key in excluded_global and _attempt < 30:
+                    continue
+
+                page_seen.add(sig)
+                used_signatures.add(sig)
+                excluded_global.add(q_key)
+                chosen = item
+                break
+
+            if chosen is None:
+                asset = rng.choice(cleaned_assets)
+                chosen = _build_question(rng, mode, subtype, asset, max_count, max_sum)
+
+            questions.append(chosen)
 
         pages.append({
             "page_num": p_idx + 1,
             "mode": mode,
+            "subtype": subtype,
+            "border": border,
+            "layout": layout,
             "questions": questions,
         })
 
