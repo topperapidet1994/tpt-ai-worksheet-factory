@@ -110,6 +110,16 @@ with tab1:
 
     if "design" in st.session_state:
         d = st.session_state["design"]
+        with st.container(border=True):
+            st.markdown("### ✨ Blueprint & TPT Showcase")
+            m1, m2, m3, m4 = st.columns(4)
+            m1.metric("ระดับชั้น", grade)
+            m2.metric("ความยาก", difficulty)
+            m3.metric("โหมดภาพ", str(d.get("visual_mode") or st.session_state.get("visual_mode", "auto_math")))
+            m4.metric("จำนวนหน้าในแผน", len(d.get("page_plan") or []))
+            if d.get("worksheet_header_title"):
+                st.caption(f"หัวกระดาษ: **{d.get('worksheet_header_title')}** | คำสั่ง: *{d.get('student_instructions', '')}*")
+
         st.text_input("TPT Title", d.get("tpt_title", ""))
         st.text_input("Subtitle", d.get("tpt_subtitle", ""))
         st.text_area("Product Description", d.get("tpt_description", ""), height=160)
@@ -286,6 +296,28 @@ with tab3:
                 mime="application/pdf",
                 type="primary",
             )
+
+            st.divider()
+            st.subheader("👀 พรีวิว PDF ที่สร้างเสร็จ (ในหน้า 3)")
+            pdf_bytes_now = st.session_state["full_pdf"]
+            total_p = pdf_page_count(pdf_bytes_now)
+            pc1, pc2, pc3, pc4 = st.columns(4)
+            start_p = pc1.number_input("เริ่มหน้า", min_value=1, max_value=max(1, total_p), value=1)
+            show_n = pc2.slider("จำนวนหน้าที่แสดง", min_value=1, max_value=min(12, max(1, total_p)), value=min(4, total_p))
+            p_cols = pc3.select_slider("คอลัมน์", options=[1, 2, 3, 4], value=2, key="tab3_cols")
+            p_dpi = pc4.select_slider("DPI", options=[100, 140, 180], value=140, key="tab3_dpi")
+
+            end_p = min(total_p, int(start_p) + int(show_n) - 1)
+            indices = list(range(int(start_p) - 1, end_p))
+            for r_start in range(0, len(indices), p_cols):
+                row = st.columns(p_cols)
+                for off in range(p_cols):
+                    if r_start + off >= len(indices):
+                        break
+                    p_i = indices[r_start + off]
+                    with row[off]:
+                        st.caption(f"หน้า {p_i + 1} / {total_p}")
+                        st.image(pdf_page_to_image(pdf_bytes_now, page_index=p_i, dpi=p_dpi), use_container_width=True)
 
 with tab4:
     st.subheader("🗂️ คลังรูปภาพถาวรบน GitHub (แยกหมวดหมู่ / ลบรายภาพ / ลบทั้งโฟลเดอร์)")
