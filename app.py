@@ -98,6 +98,8 @@ with tab1:
                     )
                     status_box.empty()
                     st.session_state["design"] = design
+                    if design.get("visual_mode"):
+                        st.session_state["visual_mode"] = design["visual_mode"]
                     st.session_state.pop("full_pdf", None)
                     st.session_state.pop("all_pages", None)
                     st.session_state.pop("preview_sig", None)
@@ -110,12 +112,17 @@ with tab1:
         st.text_input("TPT Title", d.get("tpt_title", ""))
         st.text_input("Subtitle", d.get("tpt_subtitle", ""))
         st.text_area("Product Description", d.get("tpt_description", ""), height=160)
+        if d.get("page_plan"):
+            st.caption("แผนรายหน้า (page_plan): " + " → ".join(str(x) for x in d["page_plan"]))
         edit_note = st.text_input("คำสั่งแก้ไขแบบร่าง", placeholder="เช่น สั่งสั้นๆ สำหรับอนุบาล: Count and write the answer.")
         if st.button("🔄 แก้ไขด้วย Gemini"):
             try:
                 revised = revise_design_tpt(api_key, d, edit_note.strip(), model=model_choice)
                 st.session_state["design"] = revised
+                if revised.get("visual_mode"):
+                    st.session_state["visual_mode"] = revised["visual_mode"]
                 st.session_state.pop("full_pdf", None)
+                st.session_state.pop("all_pages", None)
                 st.session_state.pop("preview_sig", None)
                 st.rerun()
             except Exception as e:
@@ -127,12 +134,13 @@ with tab2:
     else:
         d = st.session_state["design"]
         active_grade = st.session_state.get("selected_grade", "Kindergarten (อนุบาล)")
-        vis_mode = st.session_state.get("visual_mode", "auto_math")
+        vis_mode = st.session_state.get("visual_mode") or d.get("visual_mode", "counting_objects")
         pages_src = st.session_state.get("all_pages") or [{"page_num": 1, "questions": d.get("sample_questions", [])}]
 
         preview_sig = (
             d.get("worksheet_header_title", ""),
             d.get("student_instructions", ""),
+            tuple(d.get("page_plan") or []),
             active_grade,
             font_choice,
             border_choice,
@@ -184,11 +192,16 @@ with tab3:
     if "design" not in st.session_state:
         st.warning("กรุณากดออกแบบในแท็บที่ 1 ก่อนครับ")
     else:
+        d = st.session_state["design"]
         active_grade = st.session_state.get("selected_grade", "Kindergarten (อนุบาล)")
+        design_mode = d.get("visual_mode", "counting_objects")
+        current_vis = st.session_state.get("visual_mode", design_mode)
+        default_vis_idx = VISUAL_MODES.index(current_vis) if current_vis in VISUAL_MODES else 0
+
         c1, c2, c3 = st.columns(3)
         gen_mode = c1.radio("วิธีสร้างโจทย์", ["⚡ Python สร้างเร็ว (ไม่ใช้ API)", "🤖 Gemini สร้าง"], index=0)
         variety_mode = c2.selectbox("ความหลากหลาย", ["Balanced Variety", "High Variety", "Classic Only"], index=0)
-        visual_mode = c3.selectbox("รูปแบบโจทย์จากภาพ", VISUAL_MODES, index=0)
+        visual_mode = c3.selectbox("รูปแบบโจทย์จากภาพ", VISUAL_MODES, index=default_vis_idx)
         st.session_state["visual_mode"] = visual_mode
 
         target_pages = st.slider("จำนวนหน้า (ไม่รวมเฉลย)", min_value=1, max_value=100, value=10)
@@ -196,9 +209,12 @@ with tab3:
 
         if st.button(f"🏭 สร้างใบงาน {target_pages} หน้า + เฉลย", type="primary"):
             try:
+                design_for_gen = dict(d)
+                design_for_gen["visual_mode"] = visual_mode
+
                 if gen_mode.startswith("⚡"):
                     all_pages = generate_pages_python(
-                        st.session_state["design"],
+                        design_for_gen,
                         target_pages,
                         seed=None if seed_val == 0 else int(seed_val),
                         grade=active_grade,
@@ -211,12 +227,12 @@ with tab3:
                     if not api_key:
                         st.error("กรุณาใส่ Gemini API Key ก่อนครับ")
                         st.stop()
-                    all_pages = generate_bulk_pages(api_key, st.session_state["design"], target_pages, model=model_choice)
+                    all_pages = generate_bulk_pages(api_key, design_for_gen, target_pages, model=model_choice)
 
                 audit = audit_duplicates(all_pages)
                 st.session_state["all_pages"] = all_pages
                 full_pdf = build_pdf_bytes(
-                    st.session_state["design"],
+                    design_for_gen,
                     all_pages,
                     font_name=font_choice,
                     border_style=border_choice,
