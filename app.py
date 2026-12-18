@@ -1,5 +1,5 @@
 import streamlit as st
-from ai_engine import analyze_and_design_tpt, generate_bulk_pages
+from ai_engine import analyze_and_design_tpt, generate_bulk_pages, revise_design_tpt
 from pdf_engine import build_pdf_bytes, pdf_page_to_image
 
 st.set_page_config(page_title="AI TPT Worksheet Factory", page_icon="📄", layout="wide")
@@ -31,7 +31,11 @@ with st.sidebar:
     include_keys = st.toggle("สร้างเฉลยแบบทับหน้าเดิม", value=True)
 
 # --- Main Area: แบ่ง 3 แท็บครบจบ ---
-tab1, tab2, tab3 = st.tabs(["🧠 1. ออกแบบด้วย Gemini & TPT SEO", "🖼️ 2. พรีวิวคมชัด (Sample)", "🚀 3. สร้าง 100 หน้า & Export PDF"])
+tab1, tab2, tab3 = st.tabs([
+    "🧠 1. ออกแบบด้วย Gemini & TPT SEO",
+    "🖼️ 2. พรีวิวคมชัด (Sample)",
+    "🚀 3. สร้าง 100 หน้า & Export PDF",
+])
 
 with tab1:
     col1, col2, col3 = st.columns(3)
@@ -59,6 +63,28 @@ with tab1:
         st.text_input("Subtitle (คำโปรยรอง)", d.get("tpt_subtitle", ""))
         st.text_area("Product Description (คำอธิบายสินค้า)", d.get("tpt_description", ""), height=200)
         st.info(f"🎨 **คำแนะนำสไตล์ใบงานจาก AI:** {d.get('recommended_style', '')}")
+
+        st.divider()
+        st.subheader("✏️ โหมดแก้ไขด้วย Gemini")
+        edit_note = st.text_input(
+            "คำสั่งแก้ไข",
+            placeholder="เช่น เปลี่ยนเป็นโจทย์แบบมีการทด และปรับชื่อ TPT ให้เน้น Grade 2",
+        )
+        if st.button("🔄 แก้ไขแบบร่างด้วย Gemini"):
+            if not api_key:
+                st.error("กรุณาใส่ Gemini API Key ในแถบด้านซ้ายก่อนครับ")
+            elif not edit_note.strip():
+                st.warning("กรุณาพิมพ์คำสั่งแก้ไขก่อนครับ")
+            else:
+                try:
+                    with st.spinner("Gemini กำลังแก้ไขแบบร่าง..."):
+                        revised = revise_design_tpt(api_key, d, edit_note.strip(), model=model_choice)
+                        st.session_state["design"] = revised
+                        st.session_state.pop("full_pdf", None)
+                        st.success("แก้ไขแบบร่างเรียบร้อย!")
+                        st.rerun()
+                except Exception as e:
+                    st.error(f"แก้ไขไม่สำเร็จ: {e}")
 
 with tab2:
     if "design" not in st.session_state:
