@@ -63,6 +63,33 @@ bank_bytes = st.session_state.get("bank_bytes", [])
 bank_names = st.session_state.get("bank_names", [])
 selected_cat = st.session_state.get("selected_bank_category", "general")
 
+
+def _load_github_category_assets(repo, token, cat_name, branch="main"):
+    imgs = list_images_in_category(repo, token, cat_name)
+    loaded_bytes, loaded_names = [], []
+    for it in imgs:
+        loaded_bytes.append(fetch_image_bytes(it["download_url"], repo, token, it["path"]))
+        loaded_names.append(it["name"])
+    st.session_state["bank_bytes"] = loaded_bytes
+    st.session_state["bank_names"] = loaded_names
+    st.session_state["selected_bank_category"] = cat_name
+    st.session_state.pop("preview_sig", None)
+    return loaded_bytes, loaded_names
+
+
+def _ensure_assets_for_analysis(repo, token, cat_name, auto_fetch=True):
+    cur_bytes = st.session_state.get("bank_bytes", [])
+    cur_names = st.session_state.get("bank_names", [])
+    if cur_bytes and st.session_state.get("selected_bank_category") == cat_name:
+        return cur_bytes, cur_names
+    if auto_fetch and repo and token and cat_name and cat_name != "(ใช้รูปที่โหลดอยู่/อัปโหลด)":
+        try:
+            return _load_github_category_assets(repo, token, cat_name, branch=gh_branch)
+        except Exception:
+            pass
+    return cur_bytes, cur_names
+
+
 # --- Tabs ---
 tab1, tab2, tab3, tab4 = st.tabs([
     "🧠 1. ออกแบบ & TPT SEO",
@@ -82,11 +109,42 @@ with tab1:
     difficulty = col3.selectbox("ความยาก", ["Easy / Beginner", "Medium / Standard", "Challenging"])
     st.session_state["selected_grade"] = grade
 
+    # เลือกหมวดหมู่ภาพก่อนวิเคราะห์
+    cat_choices = ["(ใช้รูปที่โหลดอยู่/อัปโหลด)"]
+    if gh_repo and gh_token:
+        try:
+            gh_cats = list_categories(gh_repo, gh_token)
+            cat_choices.extend(gh_cats)
+        except Exception:
+            pass
+    default_cat_idx = 0
+    if selected_cat in cat_choices:
+        default_cat_idx = cat_choices.index(selected_cat)
+
+    c_img1, c_img2, c_img3 = st.columns([2, 1, 1])
+    chosen_cat_before = c_img1.selectbox("เลือกหมวดหมู่ภาพก่อนวิเคราะห์", cat_choices, index=default_cat_idx)
+    auto_attach_assets = c_img2.checkbox("ดึงภาพเข้าโจทย์อัตโนมัติ", value=True)
+    if c_img3.button("📥 โหลดหมวดนี้ทันที"):
+        if chosen_cat_before != "(ใช้รูปที่โหลดอยู่/อัปโหลด)" and gh_repo and gh_token:
+            try:
+                lb, ln = _load_github_category_assets(gh_repo, gh_token, chosen_cat_before, branch=gh_branch)
+                bank_bytes, bank_names, selected_cat = lb, ln, chosen_cat_before
+                st.success(f"โหลด {len(lb)} รูปจาก {chosen_cat_before}")
+            except Exception as e:
+                st.error(f"โหลดรูปไม่สำเร็จ: {e}")
+
     if st.button("✨ ให้ Gemini ออกแบบโจทย์ตัวอย่าง + วิเคราะห์ TPT", type="primary"):
         if not api_key:
             st.error("กรุณาใส่ Gemini API Key ในแถบด้านซ้ายก่อนครับ")
         else:
             try:
+                if auto_attach_assets:
+                    bank_bytes, bank_names = _ensure_assets_for_analysis(
+                        gh_repo, gh_token, chosen_cat_before, auto_fetch=True
+                    )
+                    if chosen_cat_before != "(ใช้รูปที่โหลดอยู่/อัปโหลด)":
+                        selected_cat = chosen_cat_before
+
                 status_box = st.empty()
                 with st.spinner("Gemini กำลังวิเคราะห์โจทย์..."):
                     design = analyze_and_design_tpt(
@@ -110,21 +168,53 @@ with tab1:
 
     if "design" in st.session_state:
         d = st.session_state["design"]
+        active_vis = st.session_state.get("visual_mode") or d.get("visual_mode", "auto_math")
         with st.container(border=True):
             st.markdown("### ✨ Blueprint & TPT Showcase")
             m1, m2, m3, m4 = st.columns(4)
             m1.metric("ระดับชั้น", grade)
             m2.metric("ความยาก", difficulty)
-            m3.metric("โหมดภาพ", str(d.get("visual_mode") or st.session_state.get("visual_mode", "auto_math")))
-            m4.metric("จำนวนหน้าในแผน", len(d.get("page_plan") or []))
+            m3.metric("โหมดภาพ", str(active_vis))
+            m4.metric("จำนวนรูปในคลัง", len(bank_names))
             if d.get("worksheet_header_title"):
-                st.caption(f"หัวกระดาษ: **{d.get('worksheet_header_title')}** | คำสั่ง: *{d.get('student_instructions', '')}*")
+                st.caption(
+                    f"หัวกระดาษ: **{d.get('worksheet_header_title')}** | คำสั่ง: *{d.get('student_instructions', '')}*"
+                )
 
         st.text_input("TPT Title", d.get("tpt_title", ""))
         st.text_input("Subtitle", d.get("tpt_subtitle", ""))
-        st.text_area("Product Description", d.get("tpt_description", ""), height=160)
+        st.text_area("Product Description", d.get("tpt_description", ""), height=140)
         if d.get("page_plan"):
             st.caption("แผนรายหน้า (page_plan): " + " → ".join(str(x) for x in d["page_plan"]))
+
+        # พรีวิวตัวอย่างทันทีหลังวิเคราะห์
+        sample_qs = d.get("sample_questions") or generate_pages_python(
+            d,
+            1,
+            grade=grade,
+            variety_mode="High Variety",
+            visual_mode=active_vis,
+            asset_names=bank_names,
+            category_label=selected_cat,
+        )[0]["questions"]
+        sample_pages = [{"page_num": 1, "questions": sample_qs, "layout": "grid_2x6"}]
+        sample_pdf = build_pdf_bytes(
+            d,
+            sample_pages,
+            font_name=font_choice,
+            border_style=border_choice,
+            is_bw=bw_mode,
+            include_keys=False,
+            grade=grade,
+            image_bytes=image_bytes or (bank_bytes[0] if bank_bytes else None),
+            image_mode=image_mode,
+            asset_bank=bank_bytes,
+            asset_names=bank_names,
+            visual_mode=active_vis,
+        )
+        with st.expander("👀 พรีวิวหน้าตัวอย่างทันที (ตรวจภาพ/ตัวเลขก่อนสร้างจริง)", expanded=True):
+            st.image(pdf_page_to_image(sample_pdf, page_index=0, dpi=150), use_container_width=True)
+
         edit_note = st.text_input(
             "คำสั่งแก้ไขแบบร่าง",
             placeholder="เช่น ใช้หัวข้อเดิมแต่ห้ามซ้ำแพทเทิร์นเดิม สลับชนิดโจทย์ย่อยทุกหน้า คำสั่งสั้นๆ อ่านง่ายสำหรับเด็ก",
@@ -148,7 +238,7 @@ with tab2:
     else:
         d = st.session_state["design"]
         active_grade = st.session_state.get("selected_grade", "Kindergarten (อนุบาล)")
-        vis_mode = st.session_state.get("visual_mode") or d.get("visual_mode", "counting_objects")
+        vis_mode = st.session_state.get("visual_mode") or d.get("visual_mode", "auto_math")
         pages_src = st.session_state.get("all_pages") or [{"page_num": 1, "questions": d.get("sample_questions", [])}]
 
         page_styles_sig = tuple(
@@ -183,7 +273,7 @@ with tab2:
                 is_bw=bw_mode,
                 include_keys=include_keys if "all_pages" in st.session_state else True,
                 grade=active_grade,
-                image_bytes=image_bytes,
+                image_bytes=image_bytes or (bank_bytes[0] if bank_bytes else None),
                 image_mode=image_mode,
                 asset_bank=bank_bytes,
                 asset_names=bank_names,
@@ -217,7 +307,7 @@ with tab3:
     else:
         d = st.session_state["design"]
         active_grade = st.session_state.get("selected_grade", "Kindergarten (อนุบาล)")
-        design_mode = d.get("visual_mode", "counting_objects")
+        design_mode = d.get("visual_mode", "auto_math")
         current_vis = st.session_state.get("visual_mode", design_mode)
         default_vis_idx = VISUAL_MODES.index(current_vis) if current_vis in VISUAL_MODES else 0
 
@@ -274,7 +364,7 @@ with tab3:
                     is_bw=bw_mode,
                     include_keys=include_keys,
                     grade=active_grade,
-                    image_bytes=image_bytes,
+                    image_bytes=image_bytes or (bank_bytes[0] if bank_bytes else None),
                     image_mode=image_mode,
                     asset_bank=bank_bytes,
                     asset_names=bank_names,
@@ -364,15 +454,8 @@ with tab4:
         col_a, col_b, col_c = st.columns([2, 1, 1])
         if col_a.button("📥 โหลดภาพหมวดหมู่นี้มาใช้สร้างโจทย์"):
             try:
-                imgs = list_images_in_category(gh_repo, gh_token, active_cat)
-                loaded_bytes, loaded_names = [], []
-                for it in imgs:
-                    loaded_bytes.append(fetch_image_bytes(it["download_url"], gh_repo, gh_token, it["path"]))
-                    loaded_names.append(it["name"])
-                st.session_state["bank_bytes"] = loaded_bytes
-                st.session_state["bank_names"] = loaded_names
-                st.session_state.pop("preview_sig", None)
-                st.success(f"โหลดภาพมาใช้งาน {len(loaded_bytes)} รูปแล้ว!")
+                lb, ln = _load_github_category_assets(gh_repo, gh_token, active_cat, branch=gh_branch)
+                st.success(f"โหลดภาพมาใช้งาน {len(lb)} รูปแล้ว!")
             except Exception as e:
                 st.error(f"โหลดรูปไม่สำเร็จ: {e}")
 
