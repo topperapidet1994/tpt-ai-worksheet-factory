@@ -356,3 +356,39 @@ def pdf_page_to_image(pdf_bytes: bytes, page_index: int = 0, dpi: int = 160) -> 
     pix = page.get_pixmap(dpi=dpi)
     img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
     return img
+size=letter)
+
+    for p in pages_data:
+        draw_single_page(
+            c, design_data, p.get("questions", []), p.get("page_num", 1),
+            font_name, border_style, is_bw, is_answer_key=False,
+            grade=grade, image_bytes=image_bytes, image_mode=image_mode,
+            asset_bank=asset_bank, visual_mode=visual_mode,
+        )
+        c.showPage()
+
+    if include_keys:
+        for p in pages_data:
+            draw_single_page(
+                c, design_data, p.get("questions", []), p.get("page_num", 1),
+                font_name, border_style, is_bw, is_answer_key=True,
+                grade=grade, image_bytes=image_bytes, image_mode=image_mode,
+                asset_bank=asset_bank, visual_mode=visual_mode,
+            )
+            c.showPage()
+
+    c.save()
+    buffer.seek(0)
+    return buffer.getvalue()
+
+
+def pdf_page_count(pdf_bytes: bytes) -> int:
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    return len(doc)
+
+
+def pdf_page_to_image(pdf_bytes: bytes, page_index: int = 0, dpi: int = 160) -> Image.Image:
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    page = doc.load_page(page_index)
+    pix = page.get_pixmap(dpi=dpi)
+    return Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
