@@ -261,3 +261,7 @@ with tab3:
                 mime="application/pdf",
                 type="primary",
             )
+e(it["download_url"], caption=it["name"], use_container_width=True)
+                if st.button("ลบภาพนี้", key=f"del_{it['sha']}"):
+                    delete_single_image(gh_repo, gh_token, it["path"], it["sha"], branch=gh_branch)
+                    st.rerun()
