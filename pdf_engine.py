@@ -46,6 +46,15 @@ def _normalize_asset_key(name):
     return clean
 
 
+def _safe_int(val, default=0):
+    try:
+        if isinstance(val, bool):
+            return default
+        return int(float(str(val).strip()))
+    except Exception:
+        return default
+
+
 def _prepare_image_reader(image_bytes, is_bw=False, alpha=1.0):
     if not image_bytes:
         return None
@@ -235,7 +244,7 @@ def _draw_bg_images(c, image_bytes, image_mode, is_bw, page_idx=0):
 
 
 def _draw_icon_grid(c, reader, x, y, count, max_w, max_h, strike_last=0):
-    total = max(0, min(int(count), 20))
+    total = max(0, min(_safe_int(count, 0), 20))
     if total == 0:
         return
     cols = 5 if total > 5 else total
@@ -245,13 +254,14 @@ def _draw_icon_grid(c, reader, x, y, count, max_w, max_h, strike_last=0):
     cell_h = (max_h - gap * (rows - 1)) / max(1, rows)
     size = max(10.0, min(cell_w, cell_h, 24.0))
 
+    strike_start = max(0, total - max(0, _safe_int(strike_last, 0)))
     for i in range(total):
         r_idx = i // cols
         c_idx = i % cols
         ix = x + c_idx * (size + gap)
         iy = y + max_h - (r_idx + 1) * size - r_idx * gap
         c.drawImage(reader, ix, iy, width=size, height=size, preserveAspectRatio=True, mask="auto")
-        if strike_last > 0 and i >= total - strike_last:
+        if strike_last > 0 and i >= strike_start:
             c.setStrokeColor(colors.red)
             c.setLineWidth(1.5)
             c.line(ix, iy, ix + size, iy + size)
@@ -354,7 +364,7 @@ def draw_single_page(
             item = {"q": str(item or ""), "a": "", "kind": "math", "vals": {}}
         q_text = str(item.get("q", ""))
         a_text = str(item.get("a", ""))
-        kind = item.get("kind", "math")
+        kind = str(item.get("kind", "math"))
         raw_vals = item.get("vals")
         vals = raw_vals if isinstance(raw_vals, dict) else {}
         asset_name = str(vals.get("asset", ""))
@@ -372,16 +382,17 @@ def draw_single_page(
         vis_bottom = box_bottom + (24 if is_answer_key else 8)
         vis_h = max(18.0, (box_top - eff_q_size - 12) - vis_bottom)
 
-        if visual_mode != "auto_math" and reader:
+        should_draw_grid = reader is not None and (
+            visual_mode != "auto_math" or kind in ("count", "compare_pair", "add_pair", "sub_pair")
+        )
+
+        if should_draw_grid:
             if kind == "count":
-                try:
-                    cnt = int(vals.get("count", a_text if a_text.isdigit() else 1))
-                except Exception:
-                    cnt = 1
+                cnt = _safe_int(vals.get("count", a_text if a_text.isdigit() else 1), 1)
                 _draw_icon_grid(c, reader, x + 10, vis_bottom, cnt, col_width - 24, vis_h)
             elif kind == "compare_pair":
-                a_cnt = int(vals.get("a", 1))
-                b_cnt = int(vals.get("b", 1))
+                a_cnt = _safe_int(vals.get("a", 1), 1)
+                b_cnt = _safe_int(vals.get("b", 1), 1)
                 half_w = (col_width - 42) / 2
                 c.setFont(font_name, 10)
                 c.drawString(x + 10, vis_bottom + vis_h - 12, "A:")
@@ -389,17 +400,19 @@ def draw_single_page(
                 c.drawString(x + col_width / 2 + 2, vis_bottom + vis_h - 12, "B:")
                 _draw_icon_grid(c, reader, x + col_width / 2 + 16, vis_bottom, b_cnt, half_w - 12, vis_h - 2)
             elif kind == "add_pair":
-                a_cnt = int(vals.get("a", 1))
-                b_cnt = int(vals.get("b", 1))
+                a_cnt = _safe_int(vals.get("a", 1), 1)
+                b_cnt = _safe_int(vals.get("b", 1), 1)
                 half_w = (col_width - 44) / 2
                 _draw_icon_grid(c, reader, x + 10, vis_bottom, a_cnt, half_w, vis_h)
                 c.setFont(bold_font, 14)
                 c.drawCentredString(x + col_width / 2, vis_bottom + vis_h / 2 - 4, "+")
                 _draw_icon_grid(c, reader, x + col_width / 2 + 12, vis_bottom, b_cnt, half_w, vis_h)
             elif kind == "sub_pair":
-                a_cnt = int(vals.get("a", 2))
-                b_cnt = int(vals.get("b", 1))
+                a_cnt = _safe_int(vals.get("a", 2), 2)
+                b_cnt = _safe_int(vals.get("b", 1), 1)
                 _draw_icon_grid(c, reader, x + 10, vis_bottom, a_cnt, col_width - 24, vis_h, strike_last=b_cnt)
+            elif image_mode == "Per-Question Icon":
+                c.drawImage(reader, x + col_width - 30, box_bottom + 8, width=22, height=22, preserveAspectRatio=True, mask="auto")
         elif image_mode == "Per-Question Icon" and reader:
             c.drawImage(reader, x + col_width - 30, box_bottom + 8, width=22, height=22, preserveAspectRatio=True, mask="auto")
 
