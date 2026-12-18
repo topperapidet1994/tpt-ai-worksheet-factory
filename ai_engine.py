@@ -134,33 +134,6 @@ def revise_design_tpt(
     )
 
 
-def revise_page_questions(
-    api_key: str,
-    design_data: dict,
-    questions: list,
-    edit_instruction: str,
-    model: str | None = None,
-):
-    """โหมดแก้ไขเฉพาะชุดโจทย์/เฉลยของหน้า"""
-    client = get_client(api_key)
-
-    prompt = f"""
-    Revise this worksheet page's questions and answers according to the edit instruction.
-    Title: {design_data.get('worksheet_header_title', '')}
-    Edit instruction: {edit_instruction}
-
-    Return strictly a JSON array of objects with keys "q" and "a":
-    {json.dumps(questions, ensure_ascii=False)}
-    """
-
-    return _generate_json(
-        client=client,
-        contents=prompt,
-        temperature=0.6,
-        model=model,
-    )
-
-
 def generate_bulk_pages(
     api_key: str,
     design_data: dict,
