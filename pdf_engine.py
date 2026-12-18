@@ -12,12 +12,20 @@ PAGE_W, PAGE_H = letter
 
 AVAILABLE_FONTS = ["Helvetica", "Times-Roman", "Courier"]
 AVAILABLE_BORDERS = [
+    "Auto Rotate (สลับทุกหน้า)",
     "Double Classic",
     "Dashed Doodle",
     "Corner Dots",
     "Rounded Frame",
     "Scallop / Dotted",
     "Minimal None",
+]
+ROTATABLE_BORDERS = [
+    "Double Classic",
+    "Dashed Doodle",
+    "Corner Dots",
+    "Rounded Frame",
+    "Scallop / Dotted",
 ]
 IMAGE_MODES = ["None", "Header Mascot", "Corner Stickers", "Watermark", "Per-Question Icon"]
 
@@ -128,6 +136,15 @@ def _resolve_sizes(grade):
     return 20, 12, 13
 
 
+def _resolve_page_border(border_style, page_dict, page_idx):
+    if border_style == "Auto Rotate (สลับทุกหน้า)":
+        planned = page_dict.get("border") if isinstance(page_dict, dict) else None
+        if planned in ROTATABLE_BORDERS:
+            return planned
+        return ROTATABLE_BORDERS[page_idx % len(ROTATABLE_BORDERS)]
+    return border_style or "Double Classic"
+
+
 def draw_border(c, border_style, is_bw):
     stroke_color = colors.black if is_bw else colors.HexColor("#2C3E50")
     accent_color = colors.black if is_bw else colors.HexColor("#3498DB")
@@ -172,7 +189,7 @@ def draw_border(c, border_style, is_bw):
             y += step
 
 
-def _draw_bg_images(c, image_bytes, image_mode, is_bw):
+def _draw_bg_images(c, image_bytes, image_mode, is_bw, page_idx=0):
     if not image_bytes or image_mode in ("None", "Per-Question Icon"):
         return
     margin = 34
@@ -190,6 +207,8 @@ def _draw_bg_images(c, image_bytes, image_mode, is_bw):
                 mask="auto",
             )
     elif image_mode == "Header Mascot":
+        if page_idx % 2 == 1:
+            return
         reader = _prepare_image_reader(image_bytes, is_bw=is_bw, alpha=0.95)
         if reader:
             c.drawImage(reader, PAGE_W - 118, PAGE_H - 122, width=68, height=68, preserveAspectRatio=True, mask="auto")
@@ -245,12 +264,14 @@ def draw_single_page(
     asset_bank=None,
     asset_names=None,
     visual_mode="auto_math",
+    layout_mode="grid_2x6",
+    page_idx=0,
 ):
     design_data = design_data if isinstance(design_data, dict) else {}
     questions = questions if isinstance(questions, list) else []
 
     draw_border(c, border_style, is_bw)
-    _draw_bg_images(c, image_bytes, image_mode, is_bw)
+    _draw_bg_images(c, image_bytes, image_mode, is_bw, page_idx=page_idx)
 
     title_size, inst_size, q_size = _resolve_sizes(grade)
     bold_font = _bold_font_for(font_name)
@@ -269,7 +290,8 @@ def draw_single_page(
         title_text = f"{title_text} [KEY]"
     c.setFont(bold_font, title_size)
     c.setFillColor(answer_color if is_answer_key else accent_text)
-    title_x = (PAGE_W / 2 - 28) if image_mode == "Header Mascot" else (PAGE_W / 2)
+    has_mascot = image_mode == "Header Mascot" and (page_idx % 2 == 0)
+    title_x = (PAGE_W / 2 - 28) if has_mascot else (PAGE_W / 2)
     c.drawCentredString(title_x, PAGE_H - 84, title_text)
 
     max_chars = 48 if inst_size >= 18 else 70
@@ -286,27 +308,39 @@ def draw_single_page(
     c.setLineWidth(1)
     c.line(44, divider_y, PAGE_W - 44, divider_y)
 
-    cols = 2
-    left_margin = 46
-    col_gap = 14
-    col_width = (PAGE_W - left_margin - 46 - col_gap) / cols
-    start_y = divider_y - 22
-    rows = 6
-    row_height = (start_y - 70) / rows
+    # เติมพื้นที่หน้ากระดาษให้เต็มตามจำนวนโจทย์และรูปแบบเลย์เอาต์
+    usable_questions = questions[:12]
+    if layout_mode == "compact_3x4" and len(usable_questions) >= 9:
+        cols = 3
+        rows = 4
+        max_items = 12
+    else:
+        cols = 2
+        max_items = min(12, max(1, len(usable_questions)))
+        rows = max(1, (max_items + cols - 1) // cols)
+
+    left_margin = 44
+    right_margin = 44
+    col_gap = 12 if cols == 3 else 14
+    col_width = (PAGE_W - left_margin - right_margin - col_gap * (cols - 1)) / cols
+    start_y = divider_y - 16
+    bottom_limit = 58
+    row_gap = 8 if rows >= 6 else 10
+    row_height = (start_y - bottom_limit) / rows
+    box_h = max(48.0, row_height - row_gap)
 
     lookup = _build_asset_lookup(asset_bank, asset_names=asset_names, is_bw=is_bw)
     fallback_reader = _prepare_image_reader(image_bytes, is_bw=is_bw, alpha=0.96)
 
-    for idx, item in enumerate(questions[:12]):
+    for idx, item in enumerate(usable_questions[:max_items]):
         col = idx % cols
         row = idx // cols
         x = left_margin + col * (col_width + col_gap)
         box_top = start_y - row * row_height
-        box_h = row_height - 10
         box_bottom = box_top - box_h
 
         c.setStrokeColor(colors.lightgrey if not is_bw else colors.grey)
-        c.setLineWidth(0.6)
+        c.setLineWidth(0.75)
         c.roundRect(x, box_bottom, col_width, box_h, 6)
 
         if not isinstance(item, dict):
@@ -318,9 +352,9 @@ def draw_single_page(
         vals = raw_vals if isinstance(raw_vals, dict) else {}
         asset_name = str(vals.get("asset", ""))
 
-        eff_q_size = q_size
+        eff_q_size = 12 if cols == 3 else q_size
         label = f"{idx + 1}. {q_text}"
-        while eff_q_size > 11 and c.stringWidth(label, bold_font, eff_q_size) > (col_width - 18):
+        while eff_q_size > 10 and c.stringWidth(label, bold_font, eff_q_size) > (col_width - 16):
             eff_q_size -= 1
 
         c.setFont(bold_font, eff_q_size)
@@ -329,7 +363,7 @@ def draw_single_page(
 
         reader = _resolve_asset_reader(asset_name, q_text, lookup, fallback_reader=fallback_reader)
         vis_bottom = box_bottom + (24 if is_answer_key else 8)
-        vis_h = max(16.0, (box_top - eff_q_size - 12) - vis_bottom)
+        vis_h = max(18.0, (box_top - eff_q_size - 12) - vis_bottom)
 
         if visual_mode != "auto_math" and reader:
             if kind == "count":
@@ -363,7 +397,7 @@ def draw_single_page(
             c.drawImage(reader, x + col_width - 30, box_bottom + 8, width=22, height=22, preserveAspectRatio=True, mask="auto")
 
         if is_answer_key:
-            ans_size = max(12, min(eff_q_size, 15))
+            ans_size = max(11, min(eff_q_size, 15))
             c.setFont(bold_font, ans_size)
             c.setFillColor(answer_color)
             c.drawRightString(x + col_width - 10, box_bottom + 8, f"Ans: {a_text}")
@@ -381,7 +415,7 @@ def build_pdf_bytes(
     design_data,
     pages_data,
     font_name="Helvetica",
-    border_style="Double Classic",
+    border_style="Auto Rotate (สลับทุกหน้า)",
     is_bw=False,
     include_keys=True,
     grade="",
@@ -397,13 +431,15 @@ def build_pdf_bytes(
 
     for idx, p in enumerate(safe_pages):
         p_dict = p if isinstance(p, dict) else {}
+        page_border = _resolve_page_border(border_style, p_dict, idx)
+        layout_mode = str(p_dict.get("layout") or "grid_2x6")
         draw_single_page(
             c,
             design_data,
             p_dict.get("questions", []),
             p_dict.get("page_num", idx + 1),
             font_name,
-            border_style,
+            page_border,
             is_bw,
             is_answer_key=False,
             grade=grade,
@@ -412,19 +448,23 @@ def build_pdf_bytes(
             asset_bank=asset_bank,
             asset_names=asset_names,
             visual_mode=visual_mode,
+            layout_mode=layout_mode,
+            page_idx=idx,
         )
         c.showPage()
 
     if include_keys:
         for idx, p in enumerate(safe_pages):
             p_dict = p if isinstance(p, dict) else {}
+            page_border = _resolve_page_border(border_style, p_dict, idx)
+            layout_mode = str(p_dict.get("layout") or "grid_2x6")
             draw_single_page(
                 c,
                 design_data,
                 p_dict.get("questions", []),
                 p_dict.get("page_num", idx + 1),
                 font_name,
-                border_style,
+                page_border,
                 is_bw,
                 is_answer_key=True,
                 grade=grade,
@@ -433,6 +473,8 @@ def build_pdf_bytes(
                 asset_bank=asset_bank,
                 asset_names=asset_names,
                 visual_mode=visual_mode,
+                layout_mode=layout_mode,
+                page_idx=idx,
             )
             c.showPage()
 
