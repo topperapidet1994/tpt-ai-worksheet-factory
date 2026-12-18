@@ -193,6 +193,8 @@ with tab1:
             m2.metric("ความยาก", difficulty)
             m3.metric("โหมดภาพ", str(active_vis))
             m4.metric("จำนวนรูปในคลัง", len(bank_names))
+            if d.get("theme_hook"):
+                st.caption(f"ธีมหลัก (theme_hook): **{d.get('theme_hook')}**")
             if d.get("worksheet_header_title"):
                 st.caption(
                     f"หัวกระดาษ: **{d.get('worksheet_header_title')}** | คำสั่ง: *{d.get('student_instructions', '')}*"
@@ -207,6 +209,10 @@ with tab1:
             st.caption("แผนรายหน้า (page_plan): " + " → ".join(str(x) for x in d["page_plan"]))
 
         # พรีวิวตัวอย่างทันทีหลังวิเคราะห์
+        bp_list = d.get("page_blueprints") if isinstance(d.get("page_blueprints"), list) else []
+        bp0 = bp_list[0] if bp_list and isinstance(bp_list[0], dict) else {}
+        sample_layout = str(bp0.get("layout") or "grid_2x6")
+
         sample_qs = d.get("sample_questions") or generate_pages_python(
             d,
             1,
@@ -216,7 +222,7 @@ with tab1:
             asset_names=bank_names,
             category_label=selected_cat,
         )[0]["questions"]
-        sample_pages = [{"page_num": 1, "questions": sample_qs, "layout": "grid_2x6"}]
+        sample_pages = [{"page_num": 1, "questions": sample_qs, "layout": sample_layout}]
         sample_pdf = build_pdf_bytes(
             d,
             sample_pages,
@@ -265,7 +271,7 @@ with tab2:
         pages_src = st.session_state.get("all_pages") or [{"page_num": 1, "questions": d.get("sample_questions", [])}]
 
         page_styles_sig = tuple(
-            (p.get("border"), p.get("layout"), p.get("subtype"))
+            (p.get("border"), p.get("layout"), p.get("subtype"), p.get("answer_style"))
             for p in pages_src
             if isinstance(p, dict)
         )
@@ -273,6 +279,7 @@ with tab2:
         preview_sig = (
             d.get("worksheet_header_title", ""),
             d.get("student_instructions", ""),
+            d.get("theme_hook", ""),
             tuple(d.get("page_plan") or []),
             active_grade,
             font_choice,
