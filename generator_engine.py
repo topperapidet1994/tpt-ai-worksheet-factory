@@ -35,8 +35,8 @@ SUBTYPES_BY_MODE = {
     "counting_objects": ["count_write", "circle_number", "how_many_box", "match_total"],
     "more_or_less": ["circle_more", "circle_fewer", "diff_how_many", "pick_group"],
     "compare_gt_lt": ["compare_sign", "circle_greater", "circle_less", "equal_or_not"],
-    "add_visual": ["add_horizontal", "add_missing_b", "add_missing_a", "add_compare_sum"],
-    "sub_visual": ["sub_horizontal", "sub_take_away", "sub_missing", "sub_check_left"],
+    "add_visual": ["add_horizontal", "add_missing_b", "add_missing_a", "missing_partner"],
+    "sub_visual": ["sub_horizontal", "sub_take_away", "sub_missing", "number_chain"],
 }
 
 
@@ -52,6 +52,8 @@ def clean_asset_label(raw_name: str) -> str:
 def _detect_mode_from_design(design_data: dict, visual_mode: str) -> str:
     if visual_mode in ("counting_objects", "more_or_less", "compare_gt_lt", "add_visual", "sub_visual"):
         return visual_mode
+    if visual_mode == "auto_math":
+        return "auto_math"
 
     blob = " ".join([
         str(design_data.get("worksheet_header_title", "")),
@@ -70,21 +72,6 @@ def _detect_mode_from_design(design_data: dict, visual_mode: str) -> str:
     return "auto_math"
 
 
-def _page_mode_for_index(base_mode: str, page_idx: int, variety_mode: str, page_plan: list | None) -> str:
-    if isinstance(page_plan, list) and page_idx < len(page_plan):
-        planned = str(page_plan[page_idx]).strip().lower()
-        if planned in VISUAL_MODES and planned != "auto_math":
-            return planned
-
-    if variety_mode == "Classic Only" or base_mode != "auto_math":
-        return base_mode
-
-    cycle = ["counting_objects", "add_visual", "sub_visual", "compare_gt_lt"]
-    if variety_mode == "High Variety":
-        cycle = ["counting_objects", "more_or_less", "add_visual", "sub_visual", "compare_gt_lt"]
-    return cycle[page_idx % len(cycle)]
-
-
 def _pick_border(rng: random.Random, last_border: str | None) -> str:
     choices = [b for b in BORDER_CYCLE if b != last_border]
     return rng.choice(choices) if choices else BORDER_CYCLE[0]
@@ -99,7 +86,58 @@ def _pick_subtype(rng: random.Random, mode: str, page_idx: int, variety_mode: st
     return rng.choice(pool)
 
 
-def _build_question(rng: random.Random, mode: str, subtype: str, asset: str, max_count: int, max_sum: int) -> dict:
+def _build_question(
+    rng: random.Random,
+    mode: str,
+    subtype: str,
+    asset: str,
+    max_count: int,
+    max_sum: int,
+    allow_creative_auto: bool = False,
+) -> dict:
+    if allow_creative_auto and rng.random() < 0.35:
+        idea = rng.choice(["balance_box", "odd_one_out", "number_chain", "missing_partner"])
+        if idea == "balance_box":
+            left = rng.randint(2, max_sum)
+            a = rng.randint(1, left - 1)
+            b = left - a
+            return {
+                "q": f"Balance ({asset}): {a} + ___ = {left}",
+                "a": str(b),
+                "kind": "add_pair",
+                "vals": {"asset": asset, "a": a, "b": b},
+            }
+        if idea == "missing_partner":
+            target = rng.randint(4, max_sum)
+            given = rng.randint(1, target - 1)
+            ans = target - given
+            return {
+                "q": f"Make {target} ({asset}): {given} & ___",
+                "a": str(ans),
+                "kind": "add_pair",
+                "vals": {"asset": asset, "a": given, "b": ans},
+            }
+        if idea == "number_chain":
+            start = rng.randint(3, max_sum)
+            step = rng.randint(1, min(3, start - 1))
+            ans = start - step
+            return {
+                "q": f"Chain ({asset}): {start} -> -{step} -> ___",
+                "a": str(ans),
+                "kind": "sub_pair",
+                "vals": {"asset": asset, "a": start, "b": step},
+            }
+        base = rng.randint(2, max_count - 2)
+        odd = base + rng.choice([-1, 1, 2])
+        choices = [base, base, odd]
+        rng.shuffle(choices)
+        return {
+            "q": f"Odd one ({asset}): {', '.join(map(str, choices))}",
+            "a": str(odd),
+            "kind": "count",
+            "vals": {"asset": asset, "count": odd},
+        }
+
     if mode == "counting_objects":
         cnt = rng.randint(1, max_count)
         if subtype == "circle_number":
@@ -213,9 +251,19 @@ def generate_pages_python(
     pages = []
     used_signatures = set()
     last_border = None
+    auto_pool = ["counting_objects", "more_or_less", "compare_gt_lt", "add_visual", "sub_visual"]
 
     for p_idx in range(max(1, int(num_pages))):
-        mode = _page_mode_for_index(base_mode, p_idx, variety_mode, page_plan)
+        if base_mode == "auto_math":
+            mode = rng.choice(auto_pool)
+            allow_creative_auto = True
+        elif isinstance(page_plan, list) and p_idx < len(page_plan) and str(page_plan[p_idx]).lower() in auto_pool:
+            mode = str(page_plan[p_idx]).lower()
+            allow_creative_auto = False
+        else:
+            mode = base_mode
+            allow_creative_auto = False
+
         subtype = _pick_subtype(rng, mode, p_idx, variety_mode)
         border = _pick_border(rng, last_border)
         last_border = border
@@ -225,11 +273,21 @@ def generate_pages_python(
         page_seen = set()
 
         for _ in range(items_per_page):
+            q_mode = rng.choice(auto_pool) if base_mode == "auto_math" else mode
+            q_subtype = _pick_subtype(rng, q_mode, p_idx, "High Variety" if base_mode == "auto_math" else variety_mode)
             chosen = None
             for _attempt in range(40):
                 asset = rng.choice(cleaned_assets)
-                item = _build_question(rng, mode, subtype, asset, max_count, max_sum)
-                sig = (mode, item["q"], item["a"])
+                item = _build_question(
+                    rng,
+                    q_mode,
+                    q_subtype,
+                    asset,
+                    max_count,
+                    max_sum,
+                    allow_creative_auto=allow_creative_auto,
+                )
+                sig = (q_mode, item["q"], item["a"])
                 q_key = (item["q"], item["a"])
 
                 if sig in page_seen:
@@ -247,13 +305,13 @@ def generate_pages_python(
 
             if chosen is None:
                 asset = rng.choice(cleaned_assets)
-                chosen = _build_question(rng, mode, subtype, asset, max_count, max_sum)
+                chosen = _build_question(rng, q_mode, q_subtype, asset, max_count, max_sum, allow_creative_auto=False)
 
             questions.append(chosen)
 
         pages.append({
             "page_num": p_idx + 1,
-            "mode": mode,
+            "mode": "auto_math" if base_mode == "auto_math" else mode,
             "subtype": subtype,
             "border": border,
             "layout": layout,
