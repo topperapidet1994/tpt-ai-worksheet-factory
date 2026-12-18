@@ -34,59 +34,86 @@ def _gh_request(method: str, url: str, token: str, payload: dict | None = None):
         raise RuntimeError(f"GitHub API Error ({e.code}): {body[:300]}") from e
 
 
-def list_categories(repo: str, token: str, base_dir: str = "assets") -> list[str]:
-    repo = repo.strip()
-    if not repo or not token:
+def list_categories(repo: str, token: str, base_dir: str = "assets", branch: str = "main") -> list[str]:
+    repo = (repo or "").strip()
+    if not repo or not (token or "").strip():
         return []
     encoded = urllib.parse.quote(base_dir.strip("/"))
-    url = f"https://api.github.com/repos/{repo}/contents/{encoded}"
+    q_branch = urllib.parse.quote((branch or "main").strip() or "main")
+    url = f"https://api.github.com/repos/{repo}/contents/{encoded}?ref={q_branch}"
     try:
         items = _gh_request("GET", url, token)
         if not isinstance(items, list):
             return []
-        return sorted([it["name"] for it in items if it.get("type") == "dir"])
+        return sorted([it["name"] for it in items if isinstance(it, dict) and it.get("type") == "dir"])
     except RuntimeError:
         return []
 
 
-def list_images_in_category(repo: str, token: str, category: str, base_dir: str = "assets") -> list[dict]:
-    repo = repo.strip()
-    if not repo or not token:
+def list_images_in_category(
+    repo: str,
+    token: str,
+    category: str,
+    base_dir: str = "assets",
+    branch: str = "main",
+) -> list[dict]:
+    repo = (repo or "").strip()
+    if not repo or not (token or "").strip():
         return []
     cat = sanitize_category(category)
     path = f"{base_dir.strip('/')}/{cat}"
     encoded = urllib.parse.quote(path)
-    url = f"https://api.github.com/repos/{repo}/contents/{encoded}"
+    q_branch = urllib.parse.quote((branch or "main").strip() or "main")
+    url = f"https://api.github.com/repos/{repo}/contents/{encoded}?ref={q_branch}"
     try:
         items = _gh_request("GET", url, token)
         if not isinstance(items, list):
             return []
         out = []
         for it in items:
-            if it.get("type") == "file" and it.get("name", "").lower().endswith(SUPPORTED_EXTS):
+            if not isinstance(it, dict):
+                continue
+            name = str(it.get("name") or "")
+            if it.get("type") == "file" and name.lower().endswith(SUPPORTED_EXTS):
                 out.append({
-                    "name": it["name"],
-                    "path": it["path"],
-                    "sha": it["sha"],
+                    "name": name,
+                    "path": str(it.get("path") or f"{path}/{name}"),
+                    "sha": str(it.get("sha") or ""),
                     "download_url": it.get("download_url", ""),
                     "category": cat,
                 })
+        out.sort(key=lambda x: x["name"].lower())
         return out
     except RuntimeError:
         return []
 
 
-def fetch_image_bytes(download_url: str, repo: str = "", token: str = "", path: str = "") -> bytes:
+def fetch_image_bytes(
+    download_url: str,
+    repo: str = "",
+    token: str = "",
+    path: str = "",
+    branch: str = "main",
+) -> bytes:
     if download_url:
-        req = urllib.request.Request(download_url, headers={"User-Agent": "TPT-Worksheet-Factory"})
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            return resp.read()
+        try:
+            req = urllib.request.Request(download_url, headers={"User-Agent": "TPT-Worksheet-Factory"})
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                data = resp.read()
+                if data:
+                    return data
+        except Exception:
+            if not (repo and token and path):
+                raise
+
     if repo and token and path:
-        encoded = urllib.parse.quote(path)
-        url = f"https://api.github.com/repos/{repo}/contents/{encoded}"
+        encoded = urllib.parse.quote(path.lstrip("/"))
+        q_branch = urllib.parse.quote((branch or "main").strip() or "main")
+        url = f"https://api.github.com/repos/{repo.strip()}/contents/{encoded}?ref={q_branch}"
         data = _gh_request("GET", url, token)
         content_b64 = (data.get("content") or "").replace("\n", "")
-        return base64.b64decode(content_b64)
+        if content_b64:
+            return base64.b64decode(content_b64)
     raise RuntimeError("ไม่สามารถดาวน์โหลดรูปจาก GitHub ได้")
 
 
@@ -98,14 +125,18 @@ def upload_images_bulk(
     base_dir: str = "assets",
     branch: str = "main",
 ) -> tuple[int, list[str]]:
-    if not repo.strip() or not token.strip():
+    if not (repo or "").strip() or not (token or "").strip():
         raise ValueError("ต้องระบุ GitHub Repo (owner/repo) และ Token ก่อนครับ")
     cat = sanitize_category(category)
+    ref_branch = (branch or "main").strip() or "main"
     uploaded = 0
     errors = []
 
-    for filename, raw_bytes in files:
-        safe_name = re.sub(r"[^a-zA-Z0-9._-]+", "_", filename.strip())
+    for filename, raw_bytes in files or []:
+        if not raw_bytes:
+            errors.append(f"{filename or 'unknown'}: ไฟล์ว่าง")
+            continue
+        safe_name = re.sub(r"[^a-zA-Z0-9._-]+", "_", (filename or "asset.png").strip())
         if not safe_name.lower().endswith(SUPPORTED_EXTS):
             safe_name += ".png"
         path = f"{base_dir.strip('/')}/{cat}/{safe_name}"
@@ -114,7 +145,7 @@ def upload_images_bulk(
 
         sha = None
         try:
-            existing = _gh_request("GET", f"{url}?ref={urllib.parse.quote(branch)}", token)
+            existing = _gh_request("GET", f"{url}?ref={urllib.parse.quote(ref_branch)}", token)
             if isinstance(existing, dict):
                 sha = existing.get("sha")
         except RuntimeError:
@@ -123,7 +154,7 @@ def upload_images_bulk(
         payload = {
             "message": f"Upload worksheet asset: {path}",
             "content": base64.b64encode(raw_bytes).decode("ascii"),
-            "branch": branch,
+            "branch": ref_branch,
         }
         if sha:
             payload["sha"] = sha
@@ -138,12 +169,13 @@ def upload_images_bulk(
 
 
 def delete_single_image(repo: str, token: str, path: str, sha: str, branch: str = "main"):
-    encoded = urllib.parse.quote(path.strip("/"))
-    url = f"https://api.github.com/repos/{repo.strip()}/contents/{encoded}"
+    encoded = urllib.parse.quote((path or "").strip("/"))
+    ref_branch = (branch or "main").strip() or "main"
+    url = f"https://api.github.com/repos/{(repo or '').strip()}/contents/{encoded}"
     payload = {
         "message": f"Delete worksheet asset: {path}",
         "sha": sha,
-        "branch": branch,
+        "branch": ref_branch,
     }
     _gh_request("DELETE", url, token, payload=payload)
 
@@ -155,7 +187,7 @@ def delete_category_folder(
     base_dir: str = "assets",
     branch: str = "main",
 ) -> tuple[int, list[str]]:
-    items = list_images_in_category(repo, token, category, base_dir=base_dir)
+    items = list_images_in_category(repo, token, category, base_dir=base_dir, branch=branch)
     deleted = 0
     errors = []
     for it in items:
