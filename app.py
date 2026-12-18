@@ -108,6 +108,7 @@ with tab1:
     )
     difficulty = col3.selectbox("ความยาก", ["Easy / Beginner", "Medium / Standard", "Challenging"])
     st.session_state["selected_grade"] = grade
+    st.session_state["selected_topic"] = topic
 
     # เลือกหมวดหมู่ภาพก่อนวิเคราะห์
     cat_choices = ["(ใช้รูปที่โหลดอยู่/อัปโหลด)"]
@@ -117,9 +118,7 @@ with tab1:
             cat_choices.extend(gh_cats)
         except Exception:
             pass
-    default_cat_idx = 0
-    if selected_cat in cat_choices:
-        default_cat_idx = cat_choices.index(selected_cat)
+    default_cat_idx = cat_choices.index(selected_cat) if selected_cat in cat_choices else 0
 
     c_img1, c_img2, c_img3 = st.columns([2, 1, 1])
     chosen_cat_before = c_img1.selectbox("เลือกหมวดหมู่ภาพก่อนวิเคราะห์", cat_choices, index=default_cat_idx)
@@ -156,6 +155,8 @@ with tab1:
                         status_callback=lambda m: status_box.caption(m),
                     )
                     status_box.empty()
+                    if isinstance(design, dict):
+                        design.setdefault("topic", topic)
                     st.session_state["design"] = design
                     if design.get("visual_mode"):
                         st.session_state["visual_mode"] = design["visual_mode"]
@@ -168,6 +169,8 @@ with tab1:
 
     if "design" in st.session_state:
         d = st.session_state["design"]
+        if isinstance(d, dict):
+            d.setdefault("topic", st.session_state.get("selected_topic", topic))
         active_vis = st.session_state.get("visual_mode") or d.get("visual_mode", "auto_math")
         with st.container(border=True):
             st.markdown("### ✨ Blueprint & TPT Showcase")
@@ -222,6 +225,8 @@ with tab1:
         if st.button("🔄 แก้ไขด้วย Gemini"):
             try:
                 revised = revise_design_tpt(api_key, d, edit_note.strip(), model=model_choice)
+                if isinstance(revised, dict):
+                    revised.setdefault("topic", d.get("topic", topic))
                 st.session_state["design"] = revised
                 if revised.get("visual_mode"):
                     st.session_state["visual_mode"] = revised["visual_mode"]
@@ -330,6 +335,7 @@ with tab3:
             try:
                 design_for_gen = dict(d)
                 design_for_gen["visual_mode"] = visual_mode
+                design_for_gen.setdefault("topic", st.session_state.get("selected_topic", ""))
 
                 if gen_mode.startswith("⚡"):
                     all_pages = generate_pages_python(
