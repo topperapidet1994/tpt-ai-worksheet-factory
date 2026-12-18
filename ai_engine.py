@@ -22,6 +22,14 @@ ALL_MECHANICS = [
     "odd_even",
 ]
 
+ALLOWED_ANSWER_STYLES = [
+    "inline_box",
+    "center_badge",
+    "sequence_slot",
+    "choice_pills",
+    "bottom_tray",
+]
+
 ASSET_FIXES = {
     "lama": "llama",
     "leo": "lion",
@@ -60,47 +68,84 @@ def _extract_json(raw_text: str) -> dict:
     return parsed if isinstance(parsed, dict) else {}
 
 
+def _default_answer_style_for_mechanic(mech: str) -> str:
+    if mech in ("pattern_seq", "pattern_missing"):
+        return "sequence_slot"
+    if mech == "pattern_odd":
+        return "choice_pills"
+    if mech == "compare_pair":
+        return "center_badge"
+    if mech in ("add_pair", "sub_pair", "missing_part"):
+        return "inline_box"
+    return "bottom_tray"
+
+
 def _fallback_spec(topic: str, grade: str, difficulty: str) -> dict:
     t = (topic or "Math Practice").strip()
     low = t.lower()
     if any(k in low for k in ("pattern", "sequence", "repeat", "แพทเทิร์น", "แบบรูป")):
         mechanics = ["pattern_seq", "pattern_missing", "pattern_odd"]
+        activities = [
+            {"title": "Train Car Rule", "mechanic": "pattern_seq", "answer_style": "sequence_slot", "twist": "Spot the repeating train"},
+            {"title": "Mystery Gap", "mechanic": "pattern_missing", "answer_style": "sequence_slot", "twist": "Restore the missing link"},
+            {"title": "Odd Buddy Out", "mechanic": "pattern_odd", "answer_style": "choice_pills", "twist": "Find the rule breaker"},
+        ]
     elif any(k in low for k in ("sub", "minus", "take", "ลบ")):
         mechanics = ["sub_pair", "missing_part", "compare_pair"]
+        activities = [
+            {"title": "Vanishing Crew", "mechanic": "sub_pair", "answer_style": "inline_box", "twist": "Cross out and check leftover"},
+            {"title": "Secret Part", "mechanic": "missing_part", "answer_style": "inline_box", "twist": "Find how many left"},
+            {"title": "Leftover Duel", "mechanic": "compare_pair", "answer_style": "center_badge", "twist": "Compare two remainders"},
+        ]
     elif any(k in low for k in ("add", "plus", "sum", "บวก")):
         mechanics = ["add_pair", "missing_part", "count"]
+        activities = [
+            {"title": "Team Up Totals", "mechanic": "add_pair", "answer_style": "inline_box", "twist": "Combine two squads"},
+            {"title": "Missing Partner", "mechanic": "missing_part", "answer_style": "inline_box", "twist": "Complete the target sum"},
+            {"title": "Squad Tally", "mechanic": "count", "answer_style": "bottom_tray", "twist": "Count the combined group"},
+        ]
     elif any(k in low for k in ("compare", "greater", "less", "more", "order", "เปรียบเทียบ")):
         mechanics = ["compare_pair", "count", "missing_part"]
-    elif any(k in low for k in ("skip", "count by", "นับเพิ่มทีละ")):
-        mechanics = ["skip_count", "count", "missing_part"]
-    elif any(k in low for k in ("odd", "even", "คู่", "คี่")):
-        mechanics = ["odd_even", "compare_pair", "count"]
+        activities = [
+            {"title": "Balance Bridge", "mechanic": "compare_pair", "answer_style": "center_badge", "twist": "Pick >, <, or ="},
+            {"title": "Crowd Check", "mechanic": "count", "answer_style": "bottom_tray", "twist": "Count before comparing"},
+            {"title": "Gap Finder", "mechanic": "missing_part", "answer_style": "inline_box", "twist": "How much to match"},
+        ]
     else:
         mechanics = ["count", "pattern_seq", "compare_pair"]
+        activities = [
+            {"title": "Field Spotter", "mechanic": "count", "answer_style": "bottom_tray", "twist": "Count with a twist"},
+            {"title": "Trail Rhythm", "mechanic": "pattern_seq", "answer_style": "sequence_slot", "twist": "Predict the next trail sign"},
+            {"title": "Side-by-Side", "mechanic": "compare_pair", "answer_style": "center_badge", "twist": "Compare two zones"},
+        ]
 
-    blueprints = [
-        {
-            "mechanic": mechanics[i % len(mechanics)],
-            "style": f"style_{(i % 4) + 1}",
+    blueprints = []
+    for i in range(10):
+        act = activities[i % len(activities)]
+        blueprints.append({
+            "mechanic": act["mechanic"],
+            "answer_style": act["answer_style"],
+            "activity_title": act["title"],
+            "style": f"creative_{(i % 4) + 1}",
             "layout": "compact_3x4" if i % 3 == 2 else "grid_2x6",
-        }
-        for i in range(10)
-    ]
+        })
 
     return {
         "topic": t,
         "grade": grade,
         "difficulty": difficulty,
         "domain": t,
+        "theme_hook": f"Playful {t} Expedition",
+        "activities": activities,
         "mechanics": mechanics,
         "visual_mode": "topic_driven",
         "page_blueprints": blueprints,
         "page_plan": [b["mechanic"] for b in blueprints],
         "worksheet_header_title": t,
-        "student_instructions": f"Complete the {t} activities in each card.",
+        "student_instructions": f"Explore the {t} challenges and fill each answer slot neatly.",
         "tpt_title": f"{t} Worksheets | {grade}",
-        "tpt_subtitle": f"Printable US Letter Pack ({difficulty})",
-        "tpt_description": f"Dynamic {t} worksheets for {grade} with answer keys.",
+        "tpt_subtitle": f"Creative Printable US Letter Pack ({difficulty})",
+        "tpt_description": f"Inventive {t} worksheets for {grade} with varied slots and answer keys.",
         "sample_questions": [],
     }
 
@@ -109,14 +154,37 @@ def _normalize_design(data: dict, topic: str, grade: str, difficulty: str) -> di
     base = _fallback_spec(topic, grade, difficulty)
     data = data if isinstance(data, dict) else {}
 
+    raw_activities = data.get("activities")
+    clean_activities = []
+    if isinstance(raw_activities, list):
+        for act in raw_activities[:6]:
+            if not isinstance(act, dict):
+                continue
+            mech = re.sub(r"[^a-z0-9_]+", "_", str(act.get("mechanic") or "").strip().lower()).strip("_")
+            if mech not in ALL_MECHANICS:
+                mech = base["mechanics"][len(clean_activities) % len(base["mechanics"])]
+            style = str(act.get("answer_style") or _default_answer_style_for_mechanic(mech)).strip().lower()
+            if style not in ALLOWED_ANSWER_STYLES:
+                style = _default_answer_style_for_mechanic(mech)
+            clean_activities.append({
+                "title": str(act.get("title") or f"Activity {len(clean_activities) + 1}").strip(),
+                "mechanic": mech,
+                "answer_style": style,
+                "twist": str(act.get("twist") or "").strip(),
+            })
+    if clean_activities:
+        base["activities"] = clean_activities
+        base["mechanics"] = [a["mechanic"] for a in clean_activities[:4]]
+
     mechanics = data.get("mechanics")
     if isinstance(mechanics, list) and mechanics:
-        clean_mech = [
-            re.sub(r"[^a-z0-9_]+", "_", str(m).strip().lower()).strip("_")
-            for m in mechanics
-            if str(m).strip()
+        valid_mech = [
+            m for m in (
+                re.sub(r"[^a-z0-9_]+", "_", str(x).strip().lower()).strip("_")
+                for x in mechanics
+            )
+            if m in ALL_MECHANICS
         ]
-        valid_mech = [m for m in clean_mech if m in ALL_MECHANICS]
         if valid_mech:
             base["mechanics"] = valid_mech[:6]
 
@@ -124,16 +192,23 @@ def _normalize_design(data: dict, topic: str, grade: str, difficulty: str) -> di
     if isinstance(blueprints, list) and blueprints:
         norm_bp = []
         for i, bp in enumerate(blueprints[:20]):
-            if isinstance(bp, dict):
-                mech = re.sub(r"[^a-z0-9_]+", "_", str(bp.get("mechanic") or "").strip().lower()).strip("_")
-                if mech not in ALL_MECHANICS:
-                    mech = base["mechanics"][i % len(base["mechanics"])]
-                layout = str(bp.get("layout") or ("compact_3x4" if i % 3 == 2 else "grid_2x6")).strip()
-                norm_bp.append({
-                    "mechanic": mech,
-                    "style": str(bp.get("style") or f"style_{(i % 4) + 1}"),
-                    "layout": layout,
-                })
+            if not isinstance(bp, dict):
+                continue
+            act_fallback = base["activities"][i % len(base["activities"])]
+            mech = re.sub(r"[^a-z0-9_]+", "_", str(bp.get("mechanic") or act_fallback["mechanic"]).strip().lower()).strip("_")
+            if mech not in ALL_MECHANICS:
+                mech = act_fallback["mechanic"]
+            ans_style = str(bp.get("answer_style") or act_fallback["answer_style"]).strip().lower()
+            if ans_style not in ALLOWED_ANSWER_STYLES:
+                ans_style = _default_answer_style_for_mechanic(mech)
+            layout = str(bp.get("layout") or ("compact_3x4" if i % 3 == 2 else "grid_2x6")).strip()
+            norm_bp.append({
+                "mechanic": mech,
+                "answer_style": ans_style,
+                "activity_title": str(bp.get("activity_title") or act_fallback["title"]).strip(),
+                "style": str(bp.get("style") or f"creative_{(i % 4) + 1}"),
+                "layout": layout,
+            })
         if norm_bp:
             base["page_blueprints"] = norm_bp
             base["page_plan"] = [b["mechanic"] for b in norm_bp]
@@ -145,6 +220,7 @@ def _normalize_design(data: dict, topic: str, grade: str, difficulty: str) -> di
         "tpt_subtitle",
         "tpt_description",
         "domain",
+        "theme_hook",
     ):
         val = data.get(key)
         if isinstance(val, str) and val.strip():
@@ -156,7 +232,7 @@ def _normalize_design(data: dict, topic: str, grade: str, difficulty: str) -> di
     return base
 
 
-def _call_gemini_json(api_key: str, model: str, prompt: str, status_callback=None) -> dict:
+def _call_gemini_json(api_key: str, model: str, prompt: str, status_callback=None, temperature: float = 0.85) -> dict:
     client = genai.Client(api_key=api_key)
     candidates = [model] + [m for m in MODEL_FALLBACKS if m != model]
     last_err = None
@@ -170,8 +246,8 @@ def _call_gemini_json(api_key: str, model: str, prompt: str, status_callback=Non
                 contents=prompt,
                 config=types.GenerateContentConfig(
                     response_mime_type="application/json",
-                    max_output_tokens=1600,
-                    temperature=0.65,
+                    max_output_tokens=1800,
+                    temperature=temperature,
                 ),
             )
             return _extract_json(resp.text or "{}")
@@ -194,22 +270,23 @@ def analyze_and_design_tpt(
 ) -> dict:
     assets_hint = ", ".join(_clean_asset_name(n) for n in (asset_names or [])[:12])
     prompt = (
-        "You are an instructional designer for ANY math/early-learning topic.\n"
+        "You are an imaginative Teachers Pay Teachers curriculum designer.\n"
         f"Topic: \"{topic}\" | Grade: \"{grade}\" | Difficulty: \"{difficulty}\"\n"
         f"Available visual assets ({category_label}): {assets_hint or 'generic icons'}\n"
-        "Infer the exact topic mechanics dynamically (do NOT force counting if the topic is patterns, "
-        "skip counting, odd/even, comparison, addition, subtraction, etc.).\n"
+        "Invent a playful theme_hook and 3-4 distinct creative activities with varied answer slots.\n"
         "Return strict JSON:\n"
         "- domain (short topic category)\n"
-        "- worksheet_header_title (concise, natural title matching the topic)\n"
-        "- student_instructions (1 short clear sentence matching the topic)\n"
-        "- mechanics (array of 2-4 from: pattern_seq, pattern_missing, pattern_odd, count, "
-        "compare_pair, add_pair, sub_pair, missing_part, skip_count, odd_even)\n"
-        "- page_blueprints (array of 10 objects: {mechanic, style, layout})\n"
+        "- theme_hook (creative hook, e.g. 'Midnight Zoo Train')\n"
+        "- worksheet_header_title (catchy, concise title)\n"
+        "- student_instructions (1 short clear sentence)\n"
+        "- activities (array of 3-4 objects: {title, mechanic, answer_style, twist})\n"
+        "  where mechanic is in [pattern_seq, pattern_missing, pattern_odd, count, compare_pair, add_pair, sub_pair, missing_part, skip_count, odd_even]\n"
+        "  and answer_style is in [inline_box, center_badge, sequence_slot, choice_pills, bottom_tray]\n"
+        "- page_blueprints (array of 10 objects: {mechanic, answer_style, activity_title, style, layout})\n"
         "- tpt_title, tpt_subtitle, tpt_description\n"
         "- sample_questions (array of 6 objects: {q, a, kind, vals})"
     )
-    raw = _call_gemini_json(api_key, model, prompt, status_callback=status_callback)
+    raw = _call_gemini_json(api_key, model, prompt, status_callback=status_callback, temperature=0.88)
     return _normalize_design(raw, topic, grade, difficulty)
 
 
@@ -221,12 +298,11 @@ def revise_design_tpt(
 ) -> dict:
     design_data = design_data if isinstance(design_data, dict) else {}
     prompt = (
-        "Revise this worksheet design JSON so every page and instruction strictly follows "
-        "the user's edit note and topic.\n"
+        "Reimagine this worksheet design JSON with fresh creativity while strictly obeying the edit note.\n"
         f"Edit note: {edit_note}\n"
         f"Current JSON: {json.dumps(design_data, ensure_ascii=False)}"
     )
-    raw = _call_gemini_json(api_key, model, prompt)
+    raw = _call_gemini_json(api_key, model, prompt, temperature=0.8)
     return _normalize_design(
         raw,
         topic=str(design_data.get("topic") or design_data.get("worksheet_header_title") or "Math Practice"),
