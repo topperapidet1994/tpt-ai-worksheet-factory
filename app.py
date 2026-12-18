@@ -1,6 +1,14 @@
 import streamlit as st
 from ai_engine import analyze_and_design_tpt, generate_bulk_pages, revise_design_tpt
-from generator_engine import audit_duplicates, generate_pages_python
+from generator_engine import VISUAL_MODES, audit_duplicates, generate_pages_python
+from github_assets import (
+    delete_category_folder,
+    delete_single_image,
+    fetch_image_bytes,
+    list_categories,
+    list_images_in_category,
+    upload_images_bulk,
+)
 from pdf_engine import (
     AVAILABLE_BORDERS,
     AVAILABLE_FONTS,
@@ -23,13 +31,22 @@ DEFAULT_MODELS = [
 with st.sidebar:
     st.header("1. ตั้งค่า API & โมเดล")
     default_api_key = ""
+    default_gh_repo = "topaphidet/tpt-ai-worksheet-factory"
+    default_gh_token = ""
     try:
         default_api_key = st.secrets.get("GEMINI_API_KEY", "")
+        default_gh_repo = st.secrets.get("GITHUB_REPO", default_gh_repo)
+        default_gh_token = st.secrets.get("GITHUB_TOKEN", "")
     except Exception:
-        default_api_key = ""
+        pass
 
     api_key = st.text_input("Gemini API Key", value=default_api_key, type="password").strip()
     model_choice = st.selectbox("โมเดล Gemini (Free Tier)", DEFAULT_MODELS, index=0)
+
+    with st.expander("📦 ตั้งค่าเก็บภาพถาวรบน GitHub", expanded=False):
+        gh_repo = st.text_input("GitHub Repo (owner/repo)", value=default_gh_repo).strip()
+        gh_token = st.text_input("GitHub Fine-grained Token", value=default_gh_token, type="password").strip()
+        gh_branch = st.text_input("Branch", value="main").strip() or "main"
 
     st.divider()
     st.subheader("2. ปรับแต่งหน้ากระดาษ (เปลี่ยนทันที)")
@@ -40,15 +57,16 @@ with st.sidebar:
 
     st.divider()
     st.subheader("3. อัปโหลดภาพนำไปใช้จริง")
-    uploaded_img = st.file_uploader("อัปโหลดภาพ (PNG/JPG)", type=["png", "jpg", "jpeg"])
+    uploaded_img = st.file_uploader("อัปโหลดภาพ (PNG/JPG/WEBP)", type=["png", "jpg", "jpeg", "webp"])
     image_mode = st.selectbox("รูปแบบการนำภาพไปใช้", IMAGE_MODES, index=1)
     image_bytes = uploaded_img.getvalue() if uploaded_img is not None else None
 
 # --- Main Area ---
-tab1, tab2, tab3 = st.tabs([
+tab1, tab2, tab3, tab4 = st.tabs([
     "🧠 1. ออกแบบด้วย Gemini & TPT SEO",
     "🖼️ 2. พรีวิวทุกหน้า (คมชัด)",
     "🚀 3. สร้าง 100 หน้า & Export PDF",
+    "🗂️ 4. คลังรูปถาวร (GitHub)",
 ])
 
 with tab1:
@@ -123,14 +141,18 @@ with tab1:
                 except Exception as e:
                     st.error(f"แก้ไขไม่สำเร็จ: {e}")
 
+bank_bytes = st.session_state.get("bank_bytes", [])
+bank_names = st.session_state.get("bank_names", [])
+selected_cat = st.session_state.get("selected_bank_category", "general")
+
 with tab2:
     if "design" not in st.session_state:
         st.warning("กรุณากดออกแบบในแท็บที่ 1 ก่อนครับ")
     else:
         d = st.session_state["design"]
         active_grade = st.session_state.get("selected_grade", "Kindergarten (อนุบาล)")
+        vis_mode = st.session_state.get("visual_mode", "auto_math")
 
-        # Build preview PDF: use full_pdf if generated, otherwise sample page + key
         if "all_pages" in st.session_state and st.session_state["all_pages"]:
             preview_pdf = build_pdf_bytes(
                 d,
@@ -142,6 +164,8 @@ with tab2:
                 grade=active_grade,
                 image_bytes=image_bytes,
                 image_mode=image_mode,
+                asset_bank=bank_bytes,
+                visual_mode=vis_mode,
             )
             st.session_state["full_pdf"] = preview_pdf
             source_label = "ชุดเต็มที่สร้างไว้"
@@ -157,6 +181,8 @@ with tab2:
                 grade=active_grade,
                 image_bytes=image_bytes,
                 image_mode=image_mode,
+                asset_bank=bank_bytes,
+                visual_mode=vis_mode,
             )
             source_label = "หน้าตัวอย่าง + เฉลย"
 
@@ -166,7 +192,6 @@ with tab2:
         cols_per_row = st.select_slider("จำนวนคอลัมน์พรีวิวต่อแถว", options=[1, 2, 3, 4], value=2)
         dpi_choice = st.select_slider("ความคมชัดพรีวิว (DPI)", options=[110, 150, 200], value=150)
 
-        # Render all pages in clean grid
         for start_idx in range(0, total_imgs, cols_per_row):
             row_cols = st.columns(cols_per_row)
             for offset in range(cols_per_row):
@@ -182,7 +207,7 @@ with tab3:
         st.warning("กรุณากดออกแบบในแท็บที่ 1 ก่อนครับ")
     else:
         active_grade = st.session_state.get("selected_grade", "Kindergarten (อนุบาล)")
-        c1, c2 = st.columns(2)
+        c1, c2, c3 = st.columns(3)
         gen_mode = c1.radio(
             "เลือกวิธีสร้างโจทย์",
             [
@@ -196,6 +221,8 @@ with tab3:
             ["Balanced Variety", "High Variety", "Classic Only"],
             index=0,
         )
+        visual_mode = c3.selectbox("รูปแบบโจทย์จากภาพ", VISUAL_MODES, index=0)
+        st.session_state["visual_mode"] = visual_mode
 
         target_pages = st.slider("จำนวนหน้าที่ต้องการสร้างเพิ่ม (ไม่รวมหน้าเฉลย)", min_value=1, max_value=100, value=10)
         seed_val = st.number_input("Seed สุ่มโจทย์ (0 = สุ่มใหม่ทุกครั้ง)", min_value=0, max_value=999999, value=0)
@@ -211,6 +238,9 @@ with tab3:
                             seed=seed,
                             grade=active_grade,
                             variety_mode=variety_mode,
+                            visual_mode=visual_mode,
+                            asset_names=bank_names,
+                            category_label=selected_cat,
                         )
                 else:
                     if not api_key:
@@ -241,6 +271,8 @@ with tab3:
                     grade=active_grade,
                     image_bytes=image_bytes,
                     image_mode=image_mode,
+                    asset_bank=bank_bytes,
+                    visual_mode=visual_mode,
                 )
                 st.session_state["full_pdf"] = full_pdf
                 total_pdf_pages = len(all_pages) * (2 if include_keys else 1)
@@ -261,7 +293,59 @@ with tab3:
                 mime="application/pdf",
                 type="primary",
             )
-e(it["download_url"], caption=it["name"], use_container_width=True)
+
+with tab4:
+    st.subheader("🗂️ คลังรูปภาพถาวรบน GitHub (แยกหมวดหมู่ / ลบรายภาพ / ลบทั้งโฟลเดอร์)")
+    if not gh_repo or not gh_token:
+        st.info("กรอก GitHub Repo และ Fine-grained Token (Contents: Read & Write) ใน Sidebar -> ตั้งค่าเก็บภาพถาวรบน GitHub ก่อนครับ")
+    else:
+        cats = list_categories(gh_repo, gh_token)
+        cat_input = st.text_input("ชื่อหมวดหมู่ / โฟลเดอร์ (เช่น animals, fruits, stars)", value=cats[0] if cats else "animals")
+
+        bulk_files = st.file_uploader("อัปโหลดภาพทีละหลายไฟล์ (PNG/JPG/WEBP)", type=["png", "jpg", "jpeg", "webp"], accept_multiple_files=True)
+        if st.button("⬆️ อัปโหลดเข้าโฟลเดอร์บน GitHub ถาวร", type="primary"):
+            if not bulk_files:
+                st.warning("เลือกไฟล์ภาพก่อนครับ")
+            else:
+                payload = [(f.name, f.getvalue()) for f in bulk_files]
+                ok, errs = upload_images_bulk(gh_repo, gh_token, cat_input, payload, branch=gh_branch)
+                st.success(f"อัปโหลดสำเร็จ {ok} ไฟล์")
+                if errs:
+                    st.error("\n".join(errs))
+                st.rerun()
+
+        st.divider()
+        active_cat = st.selectbox("เลือกหมวดหมู่ที่จะใช้งาน/จัดการ", options=sorted(set(cats + [cat_input])), index=0)
+        st.session_state["selected_bank_category"] = active_cat
+
+        col_a, col_b = st.columns([2, 1])
+        if col_a.button("📥 โหลดภาพหมวดหมู่นี้มาใช้สร้างโจทย์"):
+            imgs = list_images_in_category(gh_repo, gh_token, active_cat)
+            loaded_bytes, loaded_names = [], []
+            for it in imgs:
+                try:
+                    loaded_bytes.append(fetch_image_bytes(it["download_url"], gh_repo, gh_token, it["path"]))
+                    loaded_names.append(it["name"])
+                except Exception:
+                    pass
+            st.session_state["bank_bytes"] = loaded_bytes
+            st.session_state["bank_names"] = loaded_names
+            st.success(f"โหลดภาพมาใช้งาน {len(loaded_bytes)} รูปแล้ว!")
+
+        if col_b.button("🗑️ ลบทั้งโฟลเดอร์หมวดหมู่นี้"):
+            deleted, errs = delete_category_folder(gh_repo, gh_token, active_cat, branch=gh_branch)
+            st.warning(f"ลบไป {deleted} รูป")
+            if errs:
+                st.error("\n".join(errs))
+            st.rerun()
+
+        imgs = list_images_in_category(gh_repo, gh_token, active_cat)
+        st.caption(f"พบ {len(imgs)} รูปใน assets/{active_cat}")
+        grid_cols = st.columns(4)
+        for i, it in enumerate(imgs):
+            with grid_cols[i % 4]:
+                if it.get("download_url"):
+                    st.image(it["download_url"], caption=it["name"], use_container_width=True)
                 if st.button("ลบภาพนี้", key=f"del_{it['sha']}"):
                     delete_single_image(gh_repo, gh_token, it["path"], it["sha"], branch=gh_branch)
                     st.rerun()
