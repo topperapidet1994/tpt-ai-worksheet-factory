@@ -27,7 +27,7 @@ DEFAULT_MODELS = ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-4-hydroge
 with st.sidebar:
     st.header("1. ตั้งค่า API & GitHub Asset Bank")
     default_api_key = ""
-    default_gh_repo = "topaphidet/tpt-ai-worksheet-factory"
+    default_gh_repo = "topperapidet1994/tpt-ai-worksheet-factory"
     default_gh_token = ""
     try:
         default_api_key = st.secrets.get("GEMINI_API_KEY", "")
@@ -57,6 +57,11 @@ with st.sidebar:
     image_mode = st.selectbox("รูปแบบการนำภาพไปใช้", IMAGE_MODES, index=1)
     image_bytes = uploaded_img.getvalue() if uploaded_img is not None else None
 
+# --- Shared Asset State ---
+bank_bytes = st.session_state.get("bank_bytes", [])
+bank_names = st.session_state.get("bank_names", [])
+selected_cat = st.session_state.get("selected_bank_category", "general")
+
 # --- Tabs ---
 tab1, tab2, tab3, tab4 = st.tabs([
     "🧠 1. ออกแบบ & TPT SEO",
@@ -68,7 +73,11 @@ tab1, tab2, tab3, tab4 = st.tabs([
 with tab1:
     col1, col2, col3 = st.columns(3)
     topic = col1.text_input("เรื่องที่จะออกข้อสอบ", "Subtraction within 20")
-    grade = col2.selectbox("ระดับชั้น", ["Kindergarten (อนุบาล)", "Grade 1", "Grade 2", "Grade 3", "Grade 4", "Grade 5"], index=0)
+    grade = col2.selectbox(
+        "ระดับชั้น",
+        ["Kindergarten (อนุบาล)", "Grade 1", "Grade 2", "Grade 3", "Grade 4", "Grade 5"],
+        index=0,
+    )
     difficulty = col3.selectbox("ความยาก", ["Easy / Beginner", "Medium / Standard", "Challenging"])
     st.session_state["selected_grade"] = grade
 
@@ -80,13 +89,18 @@ with tab1:
                 status_box = st.empty()
                 with st.spinner("Gemini กำลังวิเคราะห์โจทย์..."):
                     design = analyze_and_design_tpt(
-                        api_key, topic, grade, difficulty,
-                        model=model_choice, status_callback=lambda m: status_box.caption(m),
+                        api_key,
+                        topic,
+                        grade,
+                        difficulty,
+                        model=model_choice,
+                        status_callback=lambda m: status_box.caption(m),
                     )
                     status_box.empty()
                     st.session_state["design"] = design
                     st.session_state.pop("full_pdf", None)
                     st.session_state.pop("all_pages", None)
+                    st.session_state.pop("preview_sig", None)
                     st.success("ออกแบบเสร็จสมบูรณ์!")
             except Exception as e:
                 st.error(f"เกิดข้อผิดพลาด: {e}")
@@ -102,13 +116,10 @@ with tab1:
                 revised = revise_design_tpt(api_key, d, edit_note.strip(), model=model_choice)
                 st.session_state["design"] = revised
                 st.session_state.pop("full_pdf", None)
+                st.session_state.pop("preview_sig", None)
                 st.rerun()
             except Exception as e:
                 st.error(f"แก้ไขไม่สำเร็จ: {e}")
-
-bank_bytes = st.session_state.get("bank_bytes", [])
-bank_names = st.session_state.get("bank_names", [])
-selected_cat = st.session_state.get("selected_bank_category", "general")
 
 with tab2:
     if "design" not in st.session_state:
@@ -117,18 +128,48 @@ with tab2:
         d = st.session_state["design"]
         active_grade = st.session_state.get("selected_grade", "Kindergarten (อนุบาล)")
         vis_mode = st.session_state.get("visual_mode", "auto_math")
-
         pages_src = st.session_state.get("all_pages") or [{"page_num": 1, "questions": d.get("sample_questions", [])}]
-        preview_pdf = build_pdf_bytes(
-            d, pages_src, font_name=font_choice, border_style=border_choice,
-            is_bw=bw_mode, include_keys=include_keys if "all_pages" in st.session_state else True,
-            grade=active_grade, image_bytes=image_bytes, image_mode=image_mode,
-            asset_bank=bank_bytes, visual_mode=vis_mode,
+
+        preview_sig = (
+            d.get("worksheet_header_title", ""),
+            d.get("student_instructions", ""),
+            active_grade,
+            font_choice,
+            border_choice,
+            bw_mode,
+            include_keys if "all_pages" in st.session_state else True,
+            vis_mode,
+            image_mode,
+            len(pages_src),
+            tuple(bank_names),
+            str(pages_src[0].get("questions", [])[:2]) if pages_src else "",
         )
+
+        if st.session_state.get("preview_sig") != preview_sig or "preview_pdf" not in st.session_state:
+            preview_pdf = build_pdf_bytes(
+                d,
+                pages_src,
+                font_name=font_choice,
+                border_style=border_choice,
+                is_bw=bw_mode,
+                include_keys=include_keys if "all_pages" in st.session_state else True,
+                grade=active_grade,
+                image_bytes=image_bytes,
+                image_mode=image_mode,
+                asset_bank=bank_bytes,
+                asset_names=bank_names,
+                visual_mode=vis_mode,
+            )
+            st.session_state["preview_pdf"] = preview_pdf
+            st.session_state["preview_sig"] = preview_sig
+        else:
+            preview_pdf = st.session_state["preview_pdf"]
+
         total_imgs = pdf_page_count(preview_pdf)
         cols_per_row = st.select_slider("คอลัมน์พรีวิวต่อแถว", options=[1, 2, 3, 4], value=2)
         dpi_choice = st.select_slider("DPI พรีวิว", options=[110, 150, 200], value=150)
 
+        st.caption(f"พรีวิวอัปเดตล่าสุด {total_imgs} หน้า | โหมดภาพ: {vis_mode} | รูปที่โหลด: {len(bank_names)} รูป")
         for start_idx in range(0, total_imgs, cols_per_row):
             row_cols = st.columns(cols_per_row)
             for offset in range(cols_per_row):
@@ -157,10 +198,13 @@ with tab3:
             try:
                 if gen_mode.startswith("⚡"):
                     all_pages = generate_pages_python(
-                        st.session_state["design"], target_pages,
+                        st.session_state["design"],
+                        target_pages,
                         seed=None if seed_val == 0 else int(seed_val),
-                        grade=active_grade, variety_mode=variety_mode,
-                        visual_mode=visual_mode, asset_names=bank_names,
+                        grade=active_grade,
+                        variety_mode=variety_mode,
+                        visual_mode=visual_mode,
+                        asset_names=bank_names,
                         category_label=selected_cat,
                     )
                 else:
@@ -172,76 +216,63 @@ with tab3:
                 audit = audit_duplicates(all_pages)
                 st.session_state["all_pages"] = all_pages
                 full_pdf = build_pdf_bytes(
-                    st.session_state["design"], all_pages,
-                    font_name=font_choice, border_style=border_choice,
-                    is_bw=bw_mode, include_keys=include_keys, grade=active_grade,
-                    image_bytes=image_bytes, image_mode=image_mode,
-                    asset_bank=bank_bytes, visual_mode=visual_mode,
+                    st.session_state["design"],
+                    all_pages,
+                    font_name=font_choice,
+                    border_style=border_choice,
+                    is_bw=bw_mode,
+                    include_keys=include_keys,
+                    grade=active_grade,
+                    image_bytes=image_bytes,
+                    image_mode=image_mode,
+                    asset_bank=bank_bytes,
+                    asset_names=bank_names,
+                    visual_mode=visual_mode,
                 )
                 st.session_state["full_pdf"] = full_pdf
+                st.session_state.pop("preview_sig", None)
                 st.success(f"สร้างสำเร็จ! ซ้ำในหน้าเดียวกัน: {audit['same_page_count']} | ซ้ำข้ามหน้า: {audit['cross_page_count']}")
             except Exception as e:
                 st.error(f"สร้างไม่สำเร็จ: {e}")
 
         if "full_pdf" in st.session_state:
-            st.download_button("⬇️ ดาวน์โหลด PDF", data=st.session_state["full_pdf"], file_name="TPT_Worksheet_Pack_8.5x11.pdf", mime="application/pdf", type="primary")
+            st.download_button(
+                "⬇️ ดาวน์โหลด PDF",
+                data=st.session_state["full_pdf"],
+                file_name="TPT_Worksheet_Pack_8.5x11.pdf",
+                mime="application/pdf",
+                type="primary",
+            )
 
 with tab4:
     st.subheader("🗂️ คลังรูปภาพถาวรบน GitHub (แยกหมวดหมู่ / ลบรายภาพ / ลบทั้งโฟลเดอร์)")
     if not gh_repo or not gh_token:
-        st.info("กรอก GitHub Repo และ Fine-grained Token (Contents: Read & Write) ใน Sidebar -> ตั้งค่าเก็บภาพถาวรบน GitHub ก่อนครับ")
+        st.warning("กรอก GitHub Repo และ Fine-grained Token (Contents: Read & Write) ใน Sidebar -> ตั้งค่าเก็บภาพถาวรบน GitHub ก่อนครับ")
     else:
-        cats = list_categories(gh_repo, gh_token)
-        cat_input = st.text_input("ชื่อหมวดหมู่ / โฟลเดอร์ (เช่น animals, fruits, stars)", value=cats[0] if cats else "animals")
+        try:
+            cats = list_categories(gh_repo, gh_token)
+        except Exception as e:
+            cats = []
+            st.error(f"ดึงรายการหมวดหมู่ไม่สำเร็จ: {e}")
 
-        bulk_files = st.file_uploader("อัปโหลดภาพทีละหลายไฟล์ (PNG/JPG/WEBP)", type=["png", "jpg", "jpeg", "webp"], accept_multiple_files=True)
-        if st.button("⬆️ อัปโหลดเข้าโฟลเดอร์บน GitHub ถาวร", type="primary"):
+        default_cat = cats[0] if cats else "animals"
+
+        with st.form("gh_upload_form", clear_on_submit=False):
+            cat_input = st.text_input("ชื่อหมวดหมู่ / โฟลเดอร์ (เช่น animals, fruits, stars)", value=default_cat)
+            bulk_files = st.file_uploader(
+                "อัปโหลดภาพทีละหลายไฟล์ (PNG/JPG/JPEG/WEBP)",
+                type=["png", "jpg", "jpeg", "webp"],
+                accept_multiple_files=True,
+                key="gh_bulk_uploader",
+            )
+            submitted = st.form_submit_button("⬆️ อัปโหลดเข้าโฟลเดอร์บน GitHub ถาวร", type="primary")
+
+        if submitted:
             if not bulk_files:
-                st.warning("เลือกไฟล์ภาพก่อนครับ")
+                st.error("ยังไม่ได้เลือกไฟล์ภาพครับ กรุณาเลือกไฟล์ก่อนกดอัปโหลด")
             else:
-                payload = [(f.name, f.getvalue()) for f in bulk_files]
-                ok, errs = upload_images_bulk(gh_repo, gh_token, cat_input, payload, branch=gh_branch)
-                st.success(f"อัปโหลดสำเร็จ {ok} ไฟล์")
-                if errs:
-                    st.error("\n".join(errs))
-                st.rerun()
-
-        st.divider()
-        active_cat = st.selectbox("เลือกหมวดหมู่ที่จะใช้งาน/จัดการ", options=sorted(set(cats + [cat_input])), index=0)
-        st.session_state["selected_bank_category"] = active_cat
-
-        col_a, col_b = st.columns([2, 1])
-        if col_a.button("📥 โหลดภาพหมวดหมู่นี้มาใช้สร้างโจทย์"):
-            imgs = list_images_in_category(gh_repo, gh_token, active_cat)
-            loaded_bytes, loaded_names = [], []
-            for it in imgs:
                 try:
-                    loaded_bytes.append(fetch_image_bytes(it["download_url"], gh_repo, gh_token, it["path"]))
-                    loaded_names.append(it["name"])
-                except Exception:
-                    pass
-            st.session_state["bank_bytes"] = loaded_bytes
-            st.session_state["bank_names"] = loaded_names
-            st.success(f"โหลดภาพมาใช้งาน {len(loaded_bytes)} รูปแล้ว!")
-
-        if col_b.button("🗑️ ลบทั้งโฟลเดอร์หมวดหมู่นี้"):
-            deleted, errs = delete_category_folder(gh_repo, gh_token, active_cat, branch=gh_branch)
-            st.warning(f"ลบไป {deleted} รูป")
-            if errs:
-                st.error("\n".join(errs))
-            st.rerun()
-
-        imgs = list_images_in_category(gh_repo, gh_token, active_cat)
-        st.caption(f"พบ {len(imgs)} รูปใน assets/{active_cat}")
-        grid_cols = st.columns(4)
-        for i, it in enumerate(imgs):
-            with grid_cols[i % 4]:
-                if it.get("download_url"):
-                    st.image(it["download_url"], caption=it["name"], use_container_width=True)
-                if st.button("ลบภาพนี้", key=f"del_{it['sha']}"):
-                    delete_single_image(gh_repo, gh_token, it["path"], it["sha"], branch=gh_branch)
-                    st.rerun()
-            payload = [(f.name, f.getvalue()) for f in bulk_files]
+                    payload = [(f.name, f.getvalue()) for f in bulk_files]
                     ok, errs = upload_images_bulk(gh_repo, gh_token, cat_input, payload, branch=gh_branch)
                     if ok:
                         st.success(f"อัปโหลดสำเร็จ {ok} ไฟล์ไปยัง assets/{cat_input}/")
