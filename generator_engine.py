@@ -65,6 +65,19 @@ SUBTYPES_BY_MODE = {
     "sub_visual": ["sub_pair", "missing_part"],
 }
 
+DEFAULT_STYLE_BY_MECH = {
+    "pattern_seq": "sequence_slot",
+    "pattern_missing": "sequence_slot",
+    "pattern_odd": "choice_pills",
+    "compare_pair": "center_badge",
+    "add_pair": "inline_box",
+    "sub_pair": "inline_box",
+    "missing_part": "inline_box",
+    "count": "bottom_tray",
+    "skip_count": "inline_box",
+    "odd_even": "choice_pills",
+}
+
 
 def clean_asset_label(raw_name: str) -> str:
     base = re.sub(r"\.[^.]+$", "", (raw_name or "").strip().lower())
@@ -166,11 +179,14 @@ def _build_universal_question(
     max_count: int,
     max_sum: int,
     page_idx: int,
+    answer_style: str = "",
+    activity_title: str = "",
     show_asset_tag: bool = True,
 ) -> dict:
     pool = assets if len(assets) >= 3 else list(DEFAULT_ASSETS)
     asset = rng.choice(pool)
     tag = f" ({asset})" if show_asset_tag else ""
+    style = answer_style or DEFAULT_STYLE_BY_MECH.get(mech, "inline_box")
 
     if mech in ("pattern_seq", "pattern_missing", "pattern_odd"):
         a, b, c_item = rng.sample(pool, 3)
@@ -180,24 +196,37 @@ def _build_universal_question(
                 "q": f"Odd one out: {a}, {a}, {b}",
                 "a": b,
                 "kind": "pattern",
-                "vals": {"asset": a, "sequence": seq, "answer_asset": b},
+                "answer_style": style,
+                "activity_title": activity_title,
+                "vals": {"asset": a, "sequence": seq, "answer_asset": b, "answer_style": style},
             }
         if mech == "pattern_missing":
-            seq = [a, b, a, b, a]
+            if rng.random() < 0.5:
+                seq = [a, b, a, b, a]
+                ans_asset = b
+                q = f"Next in AB: {a}, {b}, {a}, {b}, {a}, ?"
+            else:
+                seq = [a, b, a, a, b]
+                ans_asset = a
+                q = f"Complete AAB: {a}, {b}, {a}, {a}, {b}, ?"
             return {
-                "q": f"Missing: {a}, {b}, ?, {b}, {a}",
-                "a": a,
+                "q": q,
+                "a": ans_asset,
                 "kind": "pattern",
-                "vals": {"asset": a, "sequence": seq, "answer_asset": a},
+                "answer_style": style,
+                "activity_title": activity_title,
+                "vals": {"asset": a, "sequence": seq, "answer_asset": ans_asset, "answer_style": style},
             }
-        rule = page_idx % 3
+        rule = (page_idx + rng.randint(0, 2)) % 3
         if rule == 1:
             seq = [a, a, b, a, a]
             return {
                 "q": f"AAB ({a}/{b}): {a}, {a}, {b}, {a}, {a}, ?",
                 "a": b,
                 "kind": "pattern",
-                "vals": {"asset": a, "sequence": seq, "answer_asset": b},
+                "answer_style": style,
+                "activity_title": activity_title,
+                "vals": {"asset": a, "sequence": seq, "answer_asset": b, "answer_style": style},
             }
         if rule == 2:
             seq = [a, b, c_item, a, b]
@@ -205,14 +234,18 @@ def _build_universal_question(
                 "q": f"ABC: {a}, {b}, {c_item}, {a}, {b}, ?",
                 "a": c_item,
                 "kind": "pattern",
-                "vals": {"asset": a, "sequence": seq, "answer_asset": c_item},
+                "answer_style": style,
+                "activity_title": activity_title,
+                "vals": {"asset": a, "sequence": seq, "answer_asset": c_item, "answer_style": style},
             }
         seq = [a, b, a, b, a]
         return {
             "q": f"AB ({a}/{b}): {a}, {b}, {a}, {b}, {a}, ?",
             "a": b,
             "kind": "pattern",
-            "vals": {"asset": a, "sequence": seq, "answer_asset": b},
+            "answer_style": style,
+            "activity_title": activity_title,
+            "vals": {"asset": a, "sequence": seq, "answer_asset": b, "answer_style": style},
         }
 
     if mech == "skip_count":
@@ -224,7 +257,9 @@ def _build_universal_question(
             "q": f"Skip +{step}: {', '.join(map(str, seq_nums))}, ?",
             "a": str(ans),
             "kind": "count",
-            "vals": {"asset": asset, "count": min(max_count, step)},
+            "answer_style": style,
+            "activity_title": activity_title,
+            "vals": {"asset": asset, "count": min(max_count, step), "answer_style": style},
         }
 
     if mech == "odd_even":
@@ -233,13 +268,15 @@ def _build_universal_question(
             "q": f"Odd or Even: {n}",
             "a": "Even" if n % 2 == 0 else "Odd",
             "kind": "count",
-            "vals": {"asset": asset, "count": min(max_count, max(1, n % 10 or 1))},
+            "answer_style": style,
+            "activity_title": activity_title,
+            "vals": {"asset": asset, "count": min(max_count, max(1, n % 10 or 1)), "answer_style": style},
         }
 
     if mech == "compare_pair":
         a_cnt = rng.randint(1, max_count)
         b_cnt = rng.randint(1, max_count)
-        mode_pick = page_idx % 3
+        mode_pick = (page_idx + rng.randint(0, 2)) % 3
         if mode_pick == 1:
             ans = "A" if a_cnt > b_cnt else ("B" if b_cnt > a_cnt else "=")
             q = f"More{tag}: A or B?"
@@ -249,7 +286,14 @@ def _build_universal_question(
         else:
             ans = ">" if a_cnt > b_cnt else ("<" if a_cnt < b_cnt else "=")
             q = f"Compare{tag}: A ? B"
-        return {"q": q, "a": ans, "kind": "compare_pair", "vals": {"asset": asset, "a": a_cnt, "b": b_cnt}}
+        return {
+            "q": q,
+            "a": ans,
+            "kind": "compare_pair",
+            "answer_style": style,
+            "activity_title": activity_title,
+            "vals": {"asset": asset, "a": a_cnt, "b": b_cnt, "answer_style": style},
+        }
 
     if mech == "sub_pair":
         low = max(2, min(max_sum, 4))
@@ -257,23 +301,51 @@ def _build_universal_question(
         take = rng.randint(1, total - 1)
         ans = total - take
         q = f"Take {take} from {total}{tag}" if (page_idx % 2 == 1) else f"{total} - {take} = ?{tag}"
-        return {"q": q, "a": str(ans), "kind": "sub_pair", "vals": {"asset": asset, "a": total, "b": take}}
+        return {
+            "q": q,
+            "a": str(ans),
+            "kind": "sub_pair",
+            "answer_style": style,
+            "activity_title": activity_title,
+            "vals": {"asset": asset, "a": total, "b": take, "answer_style": style},
+        }
 
     if mech == "missing_part":
         low = max(3, min(max_sum, 5))
         total = rng.randint(low, max_sum)
         part = rng.randint(1, total - 1)
         ans = total - part
-        return {"q": f"{part} + ? = {total}{tag}", "a": str(ans), "kind": "add_pair", "vals": {"asset": asset, "a": part, "b": ans}}
+        return {
+            "q": f"{part} + ? = {total}{tag}",
+            "a": str(ans),
+            "kind": "add_pair",
+            "answer_style": style,
+            "activity_title": activity_title,
+            "vals": {"asset": asset, "a": part, "b": ans, "answer_style": style},
+        }
 
     if mech == "add_pair":
         a_num = rng.randint(1, max(2, max_sum - 1))
         b_num = rng.randint(1, max(1, max_sum - a_num))
         total = a_num + b_num
-        return {"q": f"{a_num} + {b_num} = ?{tag}", "a": str(total), "kind": "add_pair", "vals": {"asset": asset, "a": a_num, "b": b_num}}
+        return {
+            "q": f"{a_num} + {b_num} = ?{tag}",
+            "a": str(total),
+            "kind": "add_pair",
+            "answer_style": style,
+            "activity_title": activity_title,
+            "vals": {"asset": asset, "a": a_num, "b": b_num, "answer_style": style},
+        }
 
     cnt = rng.randint(1, max_count)
-    return {"q": f"Count{tag}", "a": str(cnt), "kind": "count", "vals": {"asset": asset, "count": cnt}}
+    return {
+        "q": f"Count{tag}",
+        "a": str(cnt),
+        "kind": "count",
+        "answer_style": style,
+        "activity_title": activity_title,
+        "vals": {"asset": asset, "count": cnt, "answer_style": style},
+    }
 
 
 def generate_pages_python(
@@ -309,6 +381,9 @@ def generate_pages_python(
         if primary_mech not in ALL_MECHANICS:
             primary_mech = mechanics[p_idx % len(mechanics)]
 
+        bp_answer_style = str(bp.get("answer_style") or DEFAULT_STYLE_BY_MECH.get(primary_mech, "inline_box")).strip().lower()
+        bp_activity_title = str(bp.get("activity_title") or "").strip()
+
         border = str(bp.get("border") or _pick_border(rng, last_border))
         last_border = border
         layout = str(bp.get("layout") or ("compact_3x4" if p_idx % 3 == 2 else "grid_2x6"))
@@ -327,6 +402,8 @@ def generate_pages_python(
                     max_count,
                     max_sum,
                     p_idx,
+                    answer_style=bp_answer_style,
+                    activity_title=bp_activity_title,
                     show_asset_tag=bool(asset_names),
                 )
                 sig = (mech, item["q"], item["a"])
@@ -353,6 +430,8 @@ def generate_pages_python(
                     max_count,
                     max_sum,
                     p_idx,
+                    answer_style=bp_answer_style,
+                    activity_title=bp_activity_title,
                     show_asset_tag=bool(asset_names),
                 )
 
@@ -362,6 +441,8 @@ def generate_pages_python(
             "page_num": p_idx + 1,
             "mode": primary_mech,
             "subtype": primary_mech,
+            "activity_title": bp_activity_title,
+            "answer_style": bp_answer_style,
             "border": border,
             "layout": layout,
             "questions": questions,
