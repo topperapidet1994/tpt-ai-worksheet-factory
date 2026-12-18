@@ -1,131 +1,184 @@
-import io
-import fitz  # PyMuPDF สำหรับแปลง PDF เป็นภาพพรีวิวคมชัด
-from PIL import Image
-from reportlab.lib.pagesizes import letter  # 8.5 x 11 inches (612 x 792 pt)
-from reportlab.pdfgen import canvas
-from reportlab.lib import colors
+import json
+import time
+from google import genai
+from google.genai import errors, types
 
-PAGE_W, PAGE_H = letter
+DEFAULT_MODELS = [
+    "gemini-4-hydrogen",
+    "gemini-3.8-flash",
+    "gemini-3.5-flash-lite",
+]
 
-def draw_border(c, border_style: str, is_bw: bool):
-    """วาดกรอบใบงานหลากหลายรูปแบบ"""
-    stroke_color = colors.black if is_bw else colors.HexColor("#2C3E50")
-    accent_color = colors.black if is_bw else colors.HexColor("#3498DB")
-    c.setStrokeColor(stroke_color)
-    
-    margin = 28
-    if border_style == "Double Classic":
-        c.setLineWidth(2.5)
-        c.rect(margin, margin, PAGE_W - 2*margin, PAGE_H - 2*margin)
-        c.setLineWidth(0.8)
-        c.rect(margin+5, margin+5, PAGE_W - 2*(margin+5), PAGE_H - 2*(margin+5))
-    elif border_style == "Dashed Doodle":
-        c.setLineWidth(2)
-        c.setDash(6, 4)
-        c.roundRect(margin, margin, PAGE_W - 2*margin, PAGE_H - 2*margin, 15)
-        c.setDash()
-    elif border_style == "Corner Dots":
-        c.setLineWidth(1.5)
-        c.setStrokeColor(accent_color)
-        c.rect(margin, margin, PAGE_W - 2*margin, PAGE_H - 2*margin)
-        c.setFillColor(accent_color)
-        for x in (margin, PAGE_W - margin):
-            for y in (margin, PAGE_H - margin):
-                c.circle(x, y, 6, fill=1)
-    # "Minimal None" จะไม่วาดกรอบ
 
-def draw_single_page(c, design_data: dict, questions: list, page_num: int, 
-                     font_name: str, border_style: str, is_bw: bool, is_answer_key: bool = False):
-    """วาดหน้าใบงาน 1 หน้า (ถ้า is_answer_key=True จะพิมพ์เฉลยทับตำแหน่งเดิม)"""
-    draw_border(c, border_style, is_bw)
-    
-    # โทนสี
-    primary_text = colors.black
-    accent_text = colors.black if is_bw else colors.HexColor("#1F618D")
-    answer_color = colors.HexColor("#444444") if is_bw else colors.HexColor("#E74C3C") # สีแดง (หรือเทาเข้มเมื่อเป็น B&W)
+def get_client(api_key: str) -> genai.Client:
+    cleaned_key = (api_key or "").strip()
+    if not cleaned_key:
+        raise ValueError("ยังไม่ได้กรอก Gemini API Key")
+    return genai.Client(api_key=cleaned_key)
 
-    # 1. ส่วนหัว: ชื่อ / วันที่ / คะแนน
-    c.setFont(font_name, 10)
-    c.setFillColor(primary_text)
-    c.drawString(48, PAGE_H - 55, "Name: _______________________")
-    c.drawString(PAGE_W - 210, PAGE_H - 55, "Date: ____________")
-    c.drawString(PAGE_W - 105, PAGE_H - 55, "Score: ___ / ___")
 
-    # 2. ชื่อใบงาน (Title) & คำชี้แจง
-    title_text = design_data.get("worksheet_header_title", "Worksheet")
-    if is_answer_key:
-        title_text += " [ANSWER KEY]"
-    c.setFont(font_name + "-Bold" if font_name == "Helvetica" else font_name, 20)
-    c.setFillColor(answer_color if is_answer_key else accent_text)
-    c.drawCentredString(PAGE_W / 2, PAGE_H - 92, title_text)
+def _generate_json(
+    client: genai.Client,
+    contents: str,
+    system_instruction: str | None = None,
+    temperature: float = 0.7,
+    model: str | None = None,
+    max_retries_per_model: int = 3,
+):
+    if model:
+        models_to_try = [model] + [m for m in DEFAULT_MODELS if m != model]
+    else:
+        models_to_try = list(DEFAULT_MODELS)
 
-    c.setFont(font_name, 11)
-    c.setFillColor(primary_text)
-    c.drawCentredString(PAGE_W / 2, PAGE_H - 115, design_data.get("student_instructions", ""))
-    
-    # เส้นคั่นหัวกระดาษ
-    c.setStrokeColor(colors.grey if is_bw else colors.HexColor("#BDC3C7"))
-    c.setLineWidth(1)
-    c.line(48, PAGE_H - 128, PAGE_W - 48, PAGE_H - 128)
+    last_error = None
+    config = types.GenerateContentConfig(
+        system_instruction=system_instruction,
+        response_mime_type="application/json",
+        temperature=temperature,
+    )
 
-    # 3. วางโจทย์แบบ 2 คอลัมน์ (จัดตำแหน่งคงที่ เพื่อให้เฉลยทับหน้าเดิมเป๊ะ 100%)
-    cols = 2
-    col_width = (PAGE_W - 96) / cols
-    start_y = PAGE_H - 165
-    row_height = 85
+    for m in models_to_try:
+        for attempt in range(max_retries_per_model):
+            try:
+                response = client.models.generate_content(
+                    model=m,
+                    contents=contents,
+                    config=config,
+                )
+                return json.loads(response.text)
+            except errors.APIError as e:
+                last_error = e
+                if e.code in (401, 403):
+                    raise RuntimeError(f"Gemini API Error ({e.code}) on {m}: {e.message}") from e
 
-    for idx, item in enumerate(questions):
-        col = idx % cols
-        row = idx // cols
-        x = 55 + (col * col_width)
-        y = start_y - (row * row_height)
+                if e.code in (503, 429, 500) and attempt < max_retries_per_model - 1:
+                    time.sleep(1.5 * (2 ** attempt))
+                    continue
+                break
 
-        # กรอบย่อยแต่ละข้อ
-        c.setStrokeColor(colors.lightgrey if not is_bw else colors.grey)
-        c.setLineWidth(0.5)
-        c.roundRect(x - 6, y - 48, col_width - 14, 68, 6)
+    if last_error is not None:
+        raise RuntimeError(f"Gemini API Error ({last_error.code}): {last_error.message}") from last_error
+    raise RuntimeError("ไม่สามารถเรียกใช้งาน Gemini API ได้")
 
-        # เลขข้อและโจทย์
-        c.setFont(font_name + "-Bold" if font_name == "Helvetica" else font_name, 12)
-        c.setFillColor(primary_text)
-        c.drawString(x, y, f"{idx + 1}. {item['q']}")
 
-        # ถ้าเป็นหน้าเฉลย -> เขียนคำตอบทับลงไปในตำแหน่งตอบ
-        if is_answer_key:
-            c.setFont(font_name + "-Bold" if font_name == "Helvetica" else font_name, 13)
-            c.setFillColor(answer_color)
-            c.drawString(x + 15, y - 28, f"Ans: {item['a']}")
+def analyze_and_design_tpt(
+    api_key: str,
+    prompt_topic: str,
+    grade: str,
+    difficulty: str,
+    model: str | None = None,
+):
+    """ให้ Gemini วิเคราะห์โจทย์ ออกแบบโครงสร้าง และเขียน SEO สำหรับ TPT"""
+    client = get_client(api_key)
 
-    # 4. ส่วนท้าย (Footer)
-    c.setFont(font_name, 9)
-    c.setFillColor(colors.grey)
-    c.drawCentredString(PAGE_W / 2, 40, f"Page {page_num} | Size: 8.5 x 11 in (US Letter) | Generated for Classroom Use")
+    system_prompt = (
+        "You are an expert Teachers Pay Teachers (TPT) Top Seller and Curriculum Designer. "
+        "Analyze the user's request and design a complete worksheet blueprint in JSON format."
+    )
 
-def build_pdf_bytes(design_data: dict, pages_data: list, font_name: str = "Helvetica", 
-                    border_style: str = "Double Classic", is_bw: bool = False, include_keys: bool = True) -> bytes:
-    """รวมทุกหน้า + เฉลย เป็นไฟล์ PDF ไฟล์เดียว"""
-    buffer = io.BytesIO()
-    c = canvas.Canvas(buffer, pagesize=letter)
-    
-    # 1. วาดหน้าใบงานทั้งหมด
-    for p in pages_data:
-        draw_single_page(c, design_data, p["questions"], p["page_num"], font_name, border_style, is_bw, is_answer_key=False)
-        c.showPage()
-        
-    # 2. วาดหน้าเฉลย (เขียนทับหน้าเดิมทุกหน้า)
-    if include_keys:
-        for p in pages_data:
-            draw_single_page(c, design_data, p["questions"], p["page_num"], font_name, border_style, is_bw, is_answer_key=True)
-            c.showPage()
-            
-    c.save()
-    buffer.seek(0)
-    return buffer.getvalue()
+    user_prompt = f"""
+    Design a worksheet pack for:
+    - Topic: {prompt_topic}
+    - Grade Level: {grade}
+    - Difficulty: {difficulty}
 
-def pdf_page_to_image(pdf_bytes: bytes, page_index: int = 0, dpi: int = 180) -> Image.Image:
-    """แปลง PDF เป็นภาพ PNG ความละเอียดสูงสำหรับพรีวิว"""
-    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
-    page = doc.load_page(page_index)
-    pix = page.get_pixmap(dpi=dpi)
-    img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
-    return img
+    Return strictly a JSON object with these exact keys:
+    {{
+        "tpt_title": "Catchy SEO Title (max 80 chars, include grade & keywords)",
+        "tpt_subtitle": "Engaging subtitle highlighting benefits & page count",
+        "tpt_description": "Full TPT product description (with bullet points, What's Included, Standards)",
+        "recommended_style": "Description of layout, header, and border style",
+        "worksheet_header_title": "Short title printed at the top of the worksheet",
+        "student_instructions": "Clear 1-sentence instruction for students",
+        "sample_questions": [
+            {{"q": "Question text or math problem (e.g., 12 + 5 = ___)", "a": "Answer (e.g., 17)"}}
+        ]
+    }}
+    Include 12 sample_questions suitable for 1 page.
+    """
+
+    return _generate_json(
+        client=client,
+        contents=user_prompt,
+        system_instruction=system_prompt,
+        temperature=0.7,
+        model=model,
+    )
+
+
+def revise_design_tpt(
+    api_key: str,
+    design_data: dict,
+    edit_instruction: str,
+    model: str | None = None,
+):
+    """โหมดแก้ไข: ปรับชื่อ TPT, คำอธิบาย, คำชี้แจง หรือชุดโจทย์ตัวอย่างตามคำสั่ง"""
+    client = get_client(api_key)
+
+    prompt = f"""
+    Revise the following worksheet blueprint according to the user's edit instruction.
+    Keep the exact same JSON schema and preserve parts that are not requested to change.
+
+    Edit instruction:
+    {edit_instruction}
+
+    Current JSON:
+    {json.dumps(design_data, ensure_ascii=False)}
+    """
+
+    return _generate_json(
+        client=client,
+        contents=prompt,
+        temperature=0.6,
+        model=model,
+    )
+
+
+def generate_bulk_pages(
+    api_key: str,
+    design_data: dict,
+    total_pages: int,
+    items_per_page: int = 12,
+    model: str | None = None,
+    sleep_seconds: float = 1.5,
+):
+    """สร้างโจทย์เพิ่มสูงสุด 100 หน้า (แบ่งยิง API เป็นรอบเพื่อลดโอกาสติด Limit)"""
+    client = get_client(api_key)
+    all_pages = []
+
+    batch_size = 5
+    for start_page in range(1, total_pages + 1, batch_size):
+        end_page = min(start_page + batch_size - 1, total_pages)
+        num_in_batch = end_page - start_page + 1
+
+        prompt = f"""
+        Generate {num_in_batch} unique worksheet pages (numbered {start_page} to {end_page}) for:
+        Title: {design_data['worksheet_header_title']}
+        Instructions: {design_data['student_instructions']}
+        Each page MUST have exactly {items_per_page} unique questions with answers.
+        Do NOT repeat questions across pages.
+
+        Return strictly a JSON array of pages:
+        [
+            {{
+                "page_num": {start_page},
+                "questions": [
+                    {{"q": "...", "a": "..."}}
+                ]
+            }}
+        ]
+        """
+        batch_data = _generate_json(
+            client=client,
+            contents=prompt,
+            temperature=0.8,
+            model=model,
+        )
+        for i, page in enumerate(batch_data):
+            page["page_num"] = start_page + i
+        all_pages.extend(batch_data)
+
+        if end_page < total_pages and sleep_seconds > 0:
+            time.sleep(sleep_seconds)
+
+    return all_pages[:total_pages]
