@@ -22,6 +22,7 @@ st.set_page_config(page_title="AI TPT Worksheet Factory", page_icon="📄", layo
 st.title("📄 AI Worksheet Factory (8.5x11\" US Letter)")
 
 DEFAULT_MODELS = ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-4-hydrogen"]
+st.session_state.setdefault("global_seen_questions", set())
 
 # --- Sidebar ---
 with st.sidebar:
@@ -114,7 +115,10 @@ with tab1:
         st.text_area("Product Description", d.get("tpt_description", ""), height=160)
         if d.get("page_plan"):
             st.caption("แผนรายหน้า (page_plan): " + " → ".join(str(x) for x in d["page_plan"]))
-        edit_note = st.text_input("คำสั่งแก้ไขแบบร่าง", placeholder="เช่น สั่งสั้นๆ สำหรับอนุบาล: Count and write the answer.")
+        edit_note = st.text_input(
+            "คำสั่งแก้ไขแบบร่าง",
+            placeholder="เช่น ใช้หัวข้อเดิมแต่ห้ามซ้ำแพทเทิร์นเดิม สลับชนิดโจทย์ย่อยทุกหน้า คำสั่งสั้นๆ อ่านง่ายสำหรับเด็ก",
+        )
         if st.button("🔄 แก้ไขด้วย Gemini"):
             try:
                 revised = revise_design_tpt(api_key, d, edit_note.strip(), model=model_choice)
@@ -137,6 +141,12 @@ with tab2:
         vis_mode = st.session_state.get("visual_mode") or d.get("visual_mode", "counting_objects")
         pages_src = st.session_state.get("all_pages") or [{"page_num": 1, "questions": d.get("sample_questions", [])}]
 
+        page_styles_sig = tuple(
+            (p.get("border"), p.get("layout"), p.get("subtype"))
+            for p in pages_src
+            if isinstance(p, dict)
+        )
+
         preview_sig = (
             d.get("worksheet_header_title", ""),
             d.get("student_instructions", ""),
@@ -149,6 +159,7 @@ with tab2:
             vis_mode,
             image_mode,
             len(pages_src),
+            page_styles_sig,
             tuple(bank_names),
             str(pages_src[0].get("questions", [])[:2]) if pages_src else "",
         )
@@ -177,7 +188,9 @@ with tab2:
         cols_per_row = st.select_slider("คอลัมน์พรีวิวต่อแถว", options=[1, 2, 3, 4], value=2)
         dpi_choice = st.select_slider("DPI พรีวิว", options=[110, 150, 200], value=150)
 
-        st.caption(f"พรีวิวอัปเดตล่าสุด {total_imgs} หน้า | โหมดภาพ: {vis_mode} | รูปที่โหลด: {len(bank_names)} รูป")
+        st.caption(
+            f"พรีวิวอัปเดตล่าสุด {total_imgs} หน้า | กรอบ: {border_choice} | โหมดภาพ: {vis_mode} | รูปที่โหลด: {len(bank_names)} รูป"
+        )
         for start_idx in range(0, total_imgs, cols_per_row):
             row_cols = st.columns(cols_per_row)
             for offset in range(cols_per_row):
@@ -200,14 +213,20 @@ with tab3:
 
         c1, c2, c3 = st.columns(3)
         gen_mode = c1.radio("วิธีสร้างโจทย์", ["⚡ Python สร้างเร็ว (ไม่ใช้ API)", "🤖 Gemini สร้าง"], index=0)
-        variety_mode = c2.selectbox("ความหลากหลาย", ["Balanced Variety", "High Variety", "Classic Only"], index=0)
+        variety_mode = c2.selectbox("ความหลากหลาย", ["High Variety", "Balanced Variety", "Classic Only"], index=0)
         visual_mode = c3.selectbox("รูปแบบโจทย์จากภาพ", VISUAL_MODES, index=default_vis_idx)
         st.session_state["visual_mode"] = visual_mode
 
         target_pages = st.slider("จำนวนหน้า (ไม่รวมเฉลย)", min_value=1, max_value=100, value=10)
         seed_val = st.number_input("Seed สุ่มโจทย์ (0 = สุ่มใหม่)", min_value=0, max_value=999999, value=0)
 
-        if st.button(f"🏭 สร้างใบงาน {target_pages} หน้า + เฉลย", type="primary"):
+        seen_count = len(st.session_state["global_seen_questions"])
+        col_btn, col_rst = st.columns([3, 1])
+        if col_rst.button(f"ล้างประวัติกันซ้ำ ({seen_count})"):
+            st.session_state["global_seen_questions"] = set()
+            st.rerun()
+
+        if col_btn.button(f"🏭 สร้างใบงาน {target_pages} หน้า + เฉลย", type="primary"):
             try:
                 design_for_gen = dict(d)
                 design_for_gen["visual_mode"] = visual_mode
@@ -222,12 +241,18 @@ with tab3:
                         visual_mode=visual_mode,
                         asset_names=bank_names,
                         category_label=selected_cat,
+                        exclude_questions=st.session_state["global_seen_questions"],
                     )
                 else:
                     if not api_key:
                         st.error("กรุณาใส่ Gemini API Key ก่อนครับ")
                         st.stop()
                     all_pages = generate_bulk_pages(api_key, design_for_gen, target_pages, model=model_choice)
+
+                for p in all_pages:
+                    for item in p.get("questions", []):
+                        if isinstance(item, dict):
+                            st.session_state["global_seen_questions"].add((item.get("q"), item.get("a")))
 
                 audit = audit_duplicates(all_pages)
                 st.session_state["all_pages"] = all_pages
@@ -247,7 +272,9 @@ with tab3:
                 )
                 st.session_state["full_pdf"] = full_pdf
                 st.session_state.pop("preview_sig", None)
-                st.success(f"สร้างสำเร็จ! ซ้ำในหน้าเดียวกัน: {audit['same_page_count']} | ซ้ำข้ามหน้า: {audit['cross_page_count']}")
+                st.success(
+                    f"สร้างสำเร็จ! ซ้ำในหน้าเดียวกัน: {audit['same_page_count']} | ซ้ำข้ามหน้า: {audit['cross_page_count']}"
+                )
             except Exception as e:
                 st.error(f"สร้างไม่สำเร็จ: {e}")
 
