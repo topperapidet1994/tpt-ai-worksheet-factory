@@ -9,12 +9,17 @@ MODEL_FALLBACKS = [
     "gemini-4-hydrogen",
 ]
 
-ALLOWED_VISUAL_MODES = [
-    "counting_objects",
-    "more_or_less",
-    "compare_gt_lt",
-    "add_visual",
-    "sub_visual",
+ALL_MECHANICS = [
+    "pattern_seq",
+    "pattern_missing",
+    "pattern_odd",
+    "count",
+    "compare_pair",
+    "add_pair",
+    "sub_pair",
+    "missing_part",
+    "skip_count",
+    "odd_even",
 ]
 
 ASSET_FIXES = {
@@ -40,22 +45,6 @@ def _clean_asset_name(name: str) -> str:
     return val or "lion"
 
 
-def _infer_visual_mode(topic: str, grade: str = "") -> str:
-    t = (topic or "").lower()
-    if any(k in t for k in ["count", "counting", "how many", "นับ"]):
-        return "counting_objects"
-    if any(k in t for k in ["more or less", "fewer", "more than", "less than"]):
-        return "more_or_less"
-    if any(k in t for k in ["compare", "greater", "equal", "เปรียบเทียบ"]):
-        return "compare_gt_lt"
-    if any(k in t for k in ["subtract", "subtraction", "minus", "take away", "ลบ"]):
-        return "sub_visual"
-    if any(k in t for k in ["add", "addition", "plus", "บวก"]):
-        return "add_visual"
-    g = (grade or "").lower()
-    return "counting_objects" if ("kindergarten" in g or "อนุบาล" in g) else "add_visual"
-
-
 def _extract_json(raw_text: str) -> dict:
     txt = (raw_text or "").strip()
     fence = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", txt, flags=re.S)
@@ -71,139 +60,100 @@ def _extract_json(raw_text: str) -> dict:
     return parsed if isinstance(parsed, dict) else {}
 
 
-def _default_instructions_for_mode(mode: str) -> str:
-    mapping = {
-        "counting_objects": "Count the objects in each box and write the correct number.",
-        "more_or_less": "Compare groups A and B and circle the group that matches.",
-        "compare_gt_lt": "Compare the two groups and write >, <, or =.",
-        "add_visual": "Add the objects together and write the sum.",
-        "sub_visual": "Cross out the objects taken away and write how many are left.",
-    }
-    return mapping.get(mode, "Solve each problem carefully.")
-
-
-def _default_sample_questions(mode: str, asset_names: list[str] | None = None) -> list[dict]:
-    assets = [_clean_asset_name(n) for n in (asset_names or []) if _clean_asset_name(n)]
-    if not assets:
-        assets = ["lion", "elephant", "giraffe", "zebra", "panda", "monkey"]
-
-    samples = []
-    for i in range(6):
-        asset = assets[i % len(assets)]
-        if mode == "sub_visual":
-            total = 5 + (i % 5)
-            take = 1 + (i % 3)
-            samples.append({
-                "q": f"{total} - {take} = ___ ({asset})",
-                "a": str(total - take),
-                "kind": "sub_pair",
-                "vals": {"asset": asset, "a": total, "b": take},
-            })
-        elif mode == "add_visual":
-            a = 2 + (i % 4)
-            b = 1 + (i % 3)
-            samples.append({
-                "q": f"{a} + {b} = ___ ({asset})",
-                "a": str(a + b),
-                "kind": "add_pair",
-                "vals": {"asset": asset, "a": a, "b": b},
-            })
-        elif mode in ("more_or_less", "compare_gt_lt"):
-            a = 2 + (i % 4)
-            b = 1 + ((i + 2) % 5)
-            if a == b:
-                b += 1
-            ans = ">" if a > b else "<"
-            samples.append({
-                "q": f"Compare ({asset}): A ___ B",
-                "a": ans,
-                "kind": "compare_pair",
-                "vals": {"asset": asset, "a": a, "b": b},
-            })
-        else:
-            cnt = 2 + (i % 6)
-            samples.append({
-                "q": f"Count ({asset}): ___",
-                "a": str(cnt),
-                "kind": "count",
-                "vals": {"asset": asset, "count": cnt},
-            })
-    return samples
-
-
-def _normalize_question_item(item, mode: str, asset_names: list[str] | None = None) -> dict:
-    fallback_asset = _clean_asset_name((asset_names or ["lion"])[0])
-    kind_by_mode = {
-        "counting_objects": "count",
-        "more_or_less": "compare_pair",
-        "compare_gt_lt": "compare_pair",
-        "add_visual": "add_pair",
-        "sub_visual": "sub_pair",
-    }
-    if not isinstance(item, dict):
-        q_txt = str(item or "").strip()
-        return {"q": q_txt, "a": "", "kind": kind_by_mode.get(mode, "count"), "vals": {"asset": fallback_asset, "count": 1}}
-
-    q_txt = str(item.get("q") or "").strip()
-    a_txt = str(item.get("a") or "").strip()
-    kind = str(item.get("kind") or kind_by_mode.get(mode, "count")).strip()
-    raw_vals = item.get("vals")
-    vals = dict(raw_vals) if isinstance(raw_vals, dict) else {}
-    vals["asset"] = _clean_asset_name(str(vals.get("asset") or fallback_asset))
-    return {"q": q_txt, "a": a_txt, "kind": kind, "vals": vals}
-
-
-def _normalize_design(
-    data: dict,
-    topic: str,
-    grade: str,
-    difficulty: str,
-    asset_names: list[str] | None = None,
-) -> dict:
-    inferred_mode = _infer_visual_mode(topic, grade)
-    mode = str(data.get("visual_mode") or inferred_mode).strip().lower()
-    if mode not in ALLOWED_VISUAL_MODES:
-        mode = inferred_mode
-
-    raw_plan = data.get("page_plan")
-    page_plan = []
-    if isinstance(raw_plan, list):
-        for item in raw_plan[:20]:
-            m = str(item).strip().lower()
-            page_plan.append(m if m in ALLOWED_VISUAL_MODES else mode)
-    if not page_plan:
-        page_plan = [mode] * 10
-
-    header_title = str(data.get("worksheet_header_title") or f"{(topic.strip() or 'Math Practice')}!").strip()
-    instructions = str(
-        data.get("student_instructions") or _default_instructions_for_mode(mode)
-    ).strip()
-
-    raw_samples = data.get("sample_questions")
-    if isinstance(raw_samples, list) and raw_samples:
-        sample_q = [_normalize_question_item(x, mode, asset_names=asset_names) for x in raw_samples[:12]]
+def _fallback_spec(topic: str, grade: str, difficulty: str) -> dict:
+    t = (topic or "Math Practice").strip()
+    low = t.lower()
+    if any(k in low for k in ("pattern", "sequence", "repeat", "แพทเทิร์น", "แบบรูป")):
+        mechanics = ["pattern_seq", "pattern_missing", "pattern_odd"]
+    elif any(k in low for k in ("sub", "minus", "take", "ลบ")):
+        mechanics = ["sub_pair", "missing_part", "compare_pair"]
+    elif any(k in low for k in ("add", "plus", "sum", "บวก")):
+        mechanics = ["add_pair", "missing_part", "count"]
+    elif any(k in low for k in ("compare", "greater", "less", "more", "order", "เปรียบเทียบ")):
+        mechanics = ["compare_pair", "count", "missing_part"]
+    elif any(k in low for k in ("skip", "count by", "นับเพิ่มทีละ")):
+        mechanics = ["skip_count", "count", "missing_part"]
+    elif any(k in low for k in ("odd", "even", "คู่", "คี่")):
+        mechanics = ["odd_even", "compare_pair", "count"]
     else:
-        sample_q = _default_sample_questions(mode, asset_names=asset_names)
+        mechanics = ["count", "pattern_seq", "compare_pair"]
 
-    subtypes = data.get("subtypes")
-    clean_subtypes = [str(s).strip() for s in subtypes if str(s).strip()] if isinstance(subtypes, list) else []
+    blueprints = [
+        {
+            "mechanic": mechanics[i % len(mechanics)],
+            "style": f"style_{(i % 4) + 1}",
+            "layout": "compact_3x4" if i % 3 == 2 else "grid_2x6",
+        }
+        for i in range(10)
+    ]
 
     return {
-        "topic": topic,
+        "topic": t,
         "grade": grade,
         "difficulty": difficulty,
-        "visual_mode": mode,
-        "subtypes": clean_subtypes,
-        "page_plan": page_plan,
-        "worksheet_header_title": header_title,
-        "student_instructions": instructions,
-        "tpt_title": str(data.get("tpt_title") or f"{topic} Worksheets | {grade}").strip(),
-        "tpt_subtitle": str(data.get("tpt_subtitle") or f"Printable US Letter Pack ({difficulty})").strip(),
-        "tpt_description": str(
-            data.get("tpt_description") or f"No-prep {topic} worksheets for {grade} with answer keys."
-        ).strip(),
-        "sample_questions": sample_q,
+        "domain": t,
+        "mechanics": mechanics,
+        "visual_mode": "topic_driven",
+        "page_blueprints": blueprints,
+        "page_plan": [b["mechanic"] for b in blueprints],
+        "worksheet_header_title": t,
+        "student_instructions": f"Complete the {t} activities in each card.",
+        "tpt_title": f"{t} Worksheets | {grade}",
+        "tpt_subtitle": f"Printable US Letter Pack ({difficulty})",
+        "tpt_description": f"Dynamic {t} worksheets for {grade} with answer keys.",
+        "sample_questions": [],
     }
+
+
+def _normalize_design(data: dict, topic: str, grade: str, difficulty: str) -> dict:
+    base = _fallback_spec(topic, grade, difficulty)
+    data = data if isinstance(data, dict) else {}
+
+    mechanics = data.get("mechanics")
+    if isinstance(mechanics, list) and mechanics:
+        clean_mech = [
+            re.sub(r"[^a-z0-9_]+", "_", str(m).strip().lower()).strip("_")
+            for m in mechanics
+            if str(m).strip()
+        ]
+        valid_mech = [m for m in clean_mech if m in ALL_MECHANICS]
+        if valid_mech:
+            base["mechanics"] = valid_mech[:6]
+
+    blueprints = data.get("page_blueprints")
+    if isinstance(blueprints, list) and blueprints:
+        norm_bp = []
+        for i, bp in enumerate(blueprints[:20]):
+            if isinstance(bp, dict):
+                mech = re.sub(r"[^a-z0-9_]+", "_", str(bp.get("mechanic") or "").strip().lower()).strip("_")
+                if mech not in ALL_MECHANICS:
+                    mech = base["mechanics"][i % len(base["mechanics"])]
+                layout = str(bp.get("layout") or ("compact_3x4" if i % 3 == 2 else "grid_2x6")).strip()
+                norm_bp.append({
+                    "mechanic": mech,
+                    "style": str(bp.get("style") or f"style_{(i % 4) + 1}"),
+                    "layout": layout,
+                })
+        if norm_bp:
+            base["page_blueprints"] = norm_bp
+            base["page_plan"] = [b["mechanic"] for b in norm_bp]
+
+    for key in (
+        "worksheet_header_title",
+        "student_instructions",
+        "tpt_title",
+        "tpt_subtitle",
+        "tpt_description",
+        "domain",
+    ):
+        val = data.get(key)
+        if isinstance(val, str) and val.strip():
+            base[key] = val.strip()
+
+    if isinstance(data.get("sample_questions"), list):
+        base["sample_questions"] = data["sample_questions"][:12]
+
+    return base
 
 
 def _call_gemini_json(api_key: str, model: str, prompt: str, status_callback=None) -> dict:
@@ -221,7 +171,7 @@ def _call_gemini_json(api_key: str, model: str, prompt: str, status_callback=Non
                 config=types.GenerateContentConfig(
                     response_mime_type="application/json",
                     max_output_tokens=1600,
-                    temperature=0.5,
+                    temperature=0.65,
                 ),
             )
             return _extract_json(resp.text or "{}")
@@ -242,26 +192,25 @@ def analyze_and_design_tpt(
     asset_names: list[str] | None = None,
     category_label: str = "",
 ) -> dict:
-    inferred_mode = _infer_visual_mode(topic, grade)
-    cleaned_assets = [_clean_asset_name(n) for n in (asset_names or []) if _clean_asset_name(n)][:12]
-    asset_hint = f"Available visual assets ({category_label}): {', '.join(cleaned_assets)}.\n" if cleaned_assets else ""
-
+    assets_hint = ", ".join(_clean_asset_name(n) for n in (asset_names or [])[:12])
     prompt = (
-        f"Design a Teachers Pay Teachers worksheet pack for topic=\"{topic}\", "
-        f"grade=\"{grade}\", difficulty=\"{difficulty}\".\n"
-        f"{asset_hint}"
-        f"Default visual_mode must match the topic: \"{inferred_mode}\".\n"
-        "Return strict JSON with keys:\n"
-        "- worksheet_header_title (short, matching topic)\n"
-        "- student_instructions (1-2 short sentences)\n"
-        "- visual_mode (one of counting_objects, more_or_less, compare_gt_lt, add_visual, sub_visual)\n"
-        "- subtypes (array of 2-4 subtype strings matching visual_mode)\n"
-        "- page_plan (array of 10 visual_mode strings for pages 1..10)\n"
+        "You are an instructional designer for ANY math/early-learning topic.\n"
+        f"Topic: \"{topic}\" | Grade: \"{grade}\" | Difficulty: \"{difficulty}\"\n"
+        f"Available visual assets ({category_label}): {assets_hint or 'generic icons'}\n"
+        "Infer the exact topic mechanics dynamically (do NOT force counting if the topic is patterns, "
+        "skip counting, odd/even, comparison, addition, subtraction, etc.).\n"
+        "Return strict JSON:\n"
+        "- domain (short topic category)\n"
+        "- worksheet_header_title (concise, natural title matching the topic)\n"
+        "- student_instructions (1 short clear sentence matching the topic)\n"
+        "- mechanics (array of 2-4 from: pattern_seq, pattern_missing, pattern_odd, count, "
+        "compare_pair, add_pair, sub_pair, missing_part, skip_count, odd_even)\n"
+        "- page_blueprints (array of 10 objects: {mechanic, style, layout})\n"
         "- tpt_title, tpt_subtitle, tpt_description\n"
-        "- sample_questions (array of 6 objects with q, a, kind, vals where vals includes asset and numeric counts)"
+        "- sample_questions (array of 6 objects: {q, a, kind, vals})"
     )
     raw = _call_gemini_json(api_key, model, prompt, status_callback=status_callback)
-    return _normalize_design(raw, topic, grade, difficulty, asset_names=cleaned_assets)
+    return _normalize_design(raw, topic, grade, difficulty)
 
 
 def revise_design_tpt(
@@ -272,10 +221,10 @@ def revise_design_tpt(
 ) -> dict:
     design_data = design_data if isinstance(design_data, dict) else {}
     prompt = (
-        "Revise this worksheet design JSON according to the instruction.\n"
-        f"Instruction: {edit_note}\n"
-        f"Current JSON: {json.dumps(design_data, ensure_ascii=False)}\n"
-        "Keep visual_mode and page_plan aligned with the instruction."
+        "Revise this worksheet design JSON so every page and instruction strictly follows "
+        "the user's edit note and topic.\n"
+        f"Edit note: {edit_note}\n"
+        f"Current JSON: {json.dumps(design_data, ensure_ascii=False)}"
     )
     raw = _call_gemini_json(api_key, model, prompt)
     return _normalize_design(
@@ -301,17 +250,14 @@ def generate_bulk_pages(
     from generator_engine import generate_pages_python
 
     design_data = design_data if isinstance(design_data, dict) else {}
-    effective_vis = visual_mode or str(design_data.get("visual_mode") or "auto_math")
-
-    pages = generate_pages_python(
+    return generate_pages_python(
         design_data,
         num_pages=num_pages,
         seed=seed,
         grade=str(design_data.get("grade") or "Kindergarten (อนุบาล)"),
         variety_mode=variety_mode,
-        visual_mode=effective_vis,
+        visual_mode=visual_mode or str(design_data.get("visual_mode") or "topic_driven"),
         asset_names=asset_names,
         category_label=category_label,
         exclude_questions=exclude_questions,
     )
-    return pages
