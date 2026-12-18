@@ -246,6 +246,9 @@ def draw_single_page(
     asset_names=None,
     visual_mode="auto_math",
 ):
+    design_data = design_data if isinstance(design_data, dict) else {}
+    questions = questions if isinstance(questions, list) else []
+
     draw_border(c, border_style, is_bw)
     _draw_bg_images(c, image_bytes, image_mode, is_bw)
 
@@ -261,7 +264,7 @@ def draw_single_page(
     c.drawString(PAGE_W - 225, PAGE_H - 52, "Date: ___________")
     c.drawString(PAGE_W - 112, PAGE_H - 52, "Score: ___/___")
 
-    title_text = design_data.get("worksheet_header_title", "Worksheet")
+    title_text = str(design_data.get("worksheet_header_title", "Worksheet") or "Worksheet")
     if is_answer_key:
         title_text = f"{title_text} [KEY]"
     c.setFont(bold_font, title_size)
@@ -306,10 +309,13 @@ def draw_single_page(
         c.setLineWidth(0.6)
         c.roundRect(x, box_bottom, col_width, box_h, 6)
 
+        if not isinstance(item, dict):
+            item = {"q": str(item or ""), "a": "", "kind": "math", "vals": {}}
         q_text = str(item.get("q", ""))
         a_text = str(item.get("a", ""))
         kind = item.get("kind", "math")
-        vals = item.get("vals", {}) or {}
+        raw_vals = item.get("vals")
+        vals = raw_vals if isinstance(raw_vals, dict) else {}
         asset_name = str(vals.get("asset", ""))
 
         eff_q_size = q_size
@@ -387,13 +393,15 @@ def build_pdf_bytes(
 ):
     buffer = io.BytesIO()
     c = canvas.Canvas(buffer, pagesize=letter)
+    safe_pages = pages_data if isinstance(pages_data, list) else []
 
-    for p in pages_data:
+    for idx, p in enumerate(safe_pages):
+        p_dict = p if isinstance(p, dict) else {}
         draw_single_page(
             c,
             design_data,
-            p.get("questions", []),
-            p.get("page_num", 1),
+            p_dict.get("questions", []),
+            p_dict.get("page_num", idx + 1),
             font_name,
             border_style,
             is_bw,
@@ -408,12 +416,13 @@ def build_pdf_bytes(
         c.showPage()
 
     if include_keys:
-        for p in pages_data:
+        for idx, p in enumerate(safe_pages):
+            p_dict = p if isinstance(p, dict) else {}
             draw_single_page(
                 c,
                 design_data,
-                p.get("questions", []),
-                p.get("page_num", 1),
+                p_dict.get("questions", []),
+                p_dict.get("page_num", idx + 1),
                 font_name,
                 border_style,
                 is_bw,
