@@ -189,32 +189,59 @@ with tab3:
 with tab4:
     st.subheader("🗂️ คลังรูปภาพถาวรบน GitHub (แยกหมวดหมู่ / ลบรายภาพ / ลบทั้งโฟลเดอร์)")
     if not gh_repo or not gh_token:
-        st.warning("กรอก GitHub Repo และ Fine-grained Token (Contents: Read & Write) ใน Sidebar -> ตั้งค่าเก็บภาพถาวรบน GitHub ก่อนครับ")
+        st.info("กรอก GitHub Repo และ Fine-grained Token (Contents: Read & Write) ใน Sidebar -> ตั้งค่าเก็บภาพถาวรบน GitHub ก่อนครับ")
     else:
-        try:
-            cats = list_categories(gh_repo, gh_token)
-        except Exception as e:
-            cats = []
-            st.error(f"ดึงรายการหมวดหมู่ไม่สำเร็จ: {e}")
+        cats = list_categories(gh_repo, gh_token)
+        cat_input = st.text_input("ชื่อหมวดหมู่ / โฟลเดอร์ (เช่น animals, fruits, stars)", value=cats[0] if cats else "animals")
 
-        default_cat = cats[0] if cats else "animals"
-
-        with st.form("gh_upload_form", clear_on_submit=False):
-            cat_input = st.text_input("ชื่อหมวดหมู่ / โฟลเดอร์ (เช่น animals, fruits, stars)", value=default_cat)
-            bulk_files = st.file_uploader(
-                "อัปโหลดภาพทีละหลายไฟล์ (PNG/JPG/JPEG/WEBP)",
-                type=["png", "jpg", "jpeg", "webp"],
-                accept_multiple_files=True,
-                key="gh_bulk_uploader",
-            )
-            submitted = st.form_submit_button("⬆️ อัปโหลดเข้าโฟลเดอร์บน GitHub ถาวร", type="primary")
-
-        if submitted:
+        bulk_files = st.file_uploader("อัปโหลดภาพทีละหลายไฟล์ (PNG/JPG/WEBP)", type=["png", "jpg", "jpeg", "webp"], accept_multiple_files=True)
+        if st.button("⬆️ อัปโหลดเข้าโฟลเดอร์บน GitHub ถาวร", type="primary"):
             if not bulk_files:
-                st.error("ยังไม่ได้เลือกไฟล์ภาพครับ กรุณาเลือกไฟล์ก่อนกดอัปโหลด")
+                st.warning("เลือกไฟล์ภาพก่อนครับ")
             else:
+                payload = [(f.name, f.getvalue()) for f in bulk_files]
+                ok, errs = upload_images_bulk(gh_repo, gh_token, cat_input, payload, branch=gh_branch)
+                st.success(f"อัปโหลดสำเร็จ {ok} ไฟล์")
+                if errs:
+                    st.error("\n".join(errs))
+                st.rerun()
+
+        st.divider()
+        active_cat = st.selectbox("เลือกหมวดหมู่ที่จะใช้งาน/จัดการ", options=sorted(set(cats + [cat_input])), index=0)
+        st.session_state["selected_bank_category"] = active_cat
+
+        col_a, col_b = st.columns([2, 1])
+        if col_a.button("📥 โหลดภาพหมวดหมู่นี้มาใช้สร้างโจทย์"):
+            imgs = list_images_in_category(gh_repo, gh_token, active_cat)
+            loaded_bytes, loaded_names = [], []
+            for it in imgs:
                 try:
-                    payload = [(f.name, f.getvalue()) for f in bulk_files]
+                    loaded_bytes.append(fetch_image_bytes(it["download_url"], gh_repo, gh_token, it["path"]))
+                    loaded_names.append(it["name"])
+                except Exception:
+                    pass
+            st.session_state["bank_bytes"] = loaded_bytes
+            st.session_state["bank_names"] = loaded_names
+            st.success(f"โหลดภาพมาใช้งาน {len(loaded_bytes)} รูปแล้ว!")
+
+        if col_b.button("🗑️ ลบทั้งโฟลเดอร์หมวดหมู่นี้"):
+            deleted, errs = delete_category_folder(gh_repo, gh_token, active_cat, branch=gh_branch)
+            st.warning(f"ลบไป {deleted} รูป")
+            if errs:
+                st.error("\n".join(errs))
+            st.rerun()
+
+        imgs = list_images_in_category(gh_repo, gh_token, active_cat)
+        st.caption(f"พบ {len(imgs)} รูปใน assets/{active_cat}")
+        grid_cols = st.columns(4)
+        for i, it in enumerate(imgs):
+            with grid_cols[i % 4]:
+                if it.get("download_url"):
+                    st.image(it["download_url"], caption=it["name"], use_container_width=True)
+                if st.button("ลบภาพนี้", key=f"del_{it['sha']}"):
+                    delete_single_image(gh_repo, gh_token, it["path"], it["sha"], branch=gh_branch)
+                    st.rerun()
+            payload = [(f.name, f.getvalue()) for f in bulk_files]
                     ok, errs = upload_images_bulk(gh_repo, gh_token, cat_input, payload, branch=gh_branch)
                     if ok:
                         st.success(f"อัปโหลดสำเร็จ {ok} ไฟล์ไปยัง assets/{cat_input}/")
@@ -238,6 +265,7 @@ with tab4:
                     loaded_names.append(it["name"])
                 st.session_state["bank_bytes"] = loaded_bytes
                 st.session_state["bank_names"] = loaded_names
+                st.session_state.pop("preview_sig", None)
                 st.success(f"โหลดภาพมาใช้งาน {len(loaded_bytes)} รูปแล้ว!")
             except Exception as e:
                 st.error(f"โหลดรูปไม่สำเร็จ: {e}")
