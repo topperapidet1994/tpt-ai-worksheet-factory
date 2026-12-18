@@ -1,25 +1,78 @@
 import json
+import time
 from google import genai
-from google.genai import types
+from google.genai import errors, types
 
-def get_client(api_key: str):
-    return genai.Client(api_key=api_key)
+DEFAULT_MODELS = [
+    "gemini-4-hydrogen",
+    "gemini-3.8-flash",
+    "gemini-3.5-flash-lite",
+]
 
-def analyze_and_design_tpt(api_key: str, prompt_topic: str, grade: str, difficulty: str):
+
+def get_client(api_key: str) -> genai.Client:
+    cleaned_key = (api_key or "").strip()
+    if not cleaned_key:
+        raise ValueError("ยังไม่ได้กรอก Gemini API Key")
+    return genai.Client(api_key=cleaned_key)
+
+
+def _generate_json(
+    client: genai.Client,
+    contents: str,
+    system_instruction: str | None = None,
+    temperature: float = 0.7,
+    model: str | None = None,
+):
+    models_to_try = [model] if model else DEFAULT_MODELS
+    last_error = None
+
+    config = types.GenerateContentConfig(
+        system_instruction=system_instruction,
+        response_mime_type="application/json",
+        temperature=temperature,
+    )
+
+    for m in models_to_try:
+        try:
+            response = client.models.generate_content(
+                model=m,
+                contents=contents,
+                config=config,
+            )
+            return json.loads(response.text)
+        except errors.APIError as e:
+            last_error = e
+            if e.code in (401, 403, 429):
+                raise RuntimeError(f"Gemini API Error ({e.code}) on {m}: {e.message}") from e
+            continue
+
+    if last_error is not None:
+        raise RuntimeError(f"Gemini API Error ({last_error.code}): {last_error.message}") from last_error
+    raise RuntimeError("ไม่สามารถเรียกใช้งาน Gemini API ได้")
+
+
+def analyze_and_design_tpt(
+    api_key: str,
+    prompt_topic: str,
+    grade: str,
+    difficulty: str,
+    model: str | None = None,
+):
     """ให้ Gemini วิเคราะห์โจทย์ ออกแบบโครงสร้าง และเขียน SEO สำหรับ TPT"""
     client = get_client(api_key)
-    
-    system_prompt = """
-    You are an expert Teachers Pay Teachers (TPT) Top Seller and Curriculum Designer.
-    Analyze the user's request and design a complete worksheet blueprint in JSON format.
-    """
-    
+
+    system_prompt = (
+        "You are an expert Teachers Pay Teachers (TPT) Top Seller and Curriculum Designer. "
+        "Analyze the user's request and design a complete worksheet blueprint in JSON format."
+    )
+
     user_prompt = f"""
     Design a worksheet pack for:
     - Topic: {prompt_topic}
     - Grade Level: {grade}
     - Difficulty: {difficulty}
-    
+
     Return strictly a JSON object with these exact keys:
     {{
         "tpt_title": "Catchy SEO Title (max 80 chars, include grade & keywords)",
@@ -34,55 +87,61 @@ def analyze_and_design_tpt(api_key: str, prompt_topic: str, grade: str, difficul
     }}
     Include 12 sample_questions suitable for 1 page.
     """
-    
-    response = client.models.generate_content(
-        model="gemini-2.5-flash",
-        contents=user_prompt,
-        config=types.GenerateContentConfig(
-            system_instruction=system_prompt,
-            response_mime_type="application/json",
-            temperature=0.7
-        )
-    )
-    return json.loads(response.text)
 
-def generate_bulk_pages(api_key: str, design_data: dict, total_pages: int, items_per_page: int = 12):
-    """สร้างโจทย์เพิ่มสูงสุด 100 หน้า (แบ่งยิง API เป็นรอบเพื่อไม่ให้ติด Limit)"""
+    return _generate_json(
+        client=client,
+        contents=user_prompt,
+        system_instruction=system_prompt,
+        temperature=0.7,
+        model=model,
+    )
+
+
+def generate_bulk_pages(
+    api_key: str,
+    design_data: dict,
+    total_pages: int,
+    items_per_page: int = 12,
+    model: str | None = None,
+    sleep_seconds: float = 1.5,
+):
+    """สร้างโจทย์เพิ่มสูงสุด 100 หน้า (แบ่งยิง API เป็นรอบเพื่อลดโอกาสติด Limit)"""
     client = get_client(api_key)
     all_pages = []
-    
-    # แบ่งสร้างทีละ 5 หน้าต่อ 1 Request เพื่อความเสถียรและไม่ซ้ำ
+
     batch_size = 5
     for start_page in range(1, total_pages + 1, batch_size):
         end_page = min(start_page + batch_size - 1, total_pages)
         num_in_batch = end_page - start_page + 1
-        
+
         prompt = f"""
-        Generate {num_in_batch} unique worksheet pages for:
+        Generate {num_in_batch} unique worksheet pages (numbered {start_page} to {end_page}) for:
         Title: {design_data['worksheet_header_title']}
         Instructions: {design_data['student_instructions']}
         Each page MUST have exactly {items_per_page} unique questions with answers.
         Do NOT repeat questions across pages.
-        
+
         Return strictly a JSON array of pages:
         [
             {{
-                "page_num": 1,
+                "page_num": {start_page},
                 "questions": [
                     {{"q": "...", "a": "..."}}
                 ]
             }}
         ]
         """
-        response = client.models.generate_content(
-            model="gemini-2.5-flash",
+        batch_data = _generate_json(
+            client=client,
             contents=prompt,
-            config=types.GenerateContentConfig(
-                response_mime_type="application/json",
-                temperature=0.8
-            )
+            temperature=0.8,
+            model=model,
         )
-        batch_data = json.loads(response.text)
+        for i, page in enumerate(batch_data):
+            page["page_num"] = start_page + i
         all_pages.extend(batch_data)
-        
+
+        if end_page < total_pages and sleep_seconds > 0:
+            time.sleep(sleep_seconds)
+
     return all_pages[:total_pages]
