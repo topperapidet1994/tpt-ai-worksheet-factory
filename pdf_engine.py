@@ -101,18 +101,26 @@ def _resolve_asset_reader(asset_name, q_text, lookup, fallback_reader=None):
     if m_count:
         candidates.append(_normalize_asset_key(m_count.group(1)))
 
+    # 1. จับคู่ชื่อตรงเป๊ะก่อน
     for cand in candidates:
         if cand and cand in lookup:
             return lookup[cand]
+
+    # 2. จับคู่แบบเต็มคำ (ลดเคสชื่อย่อไปชนคำอื่นผิด)
     for cand in candidates:
         if not cand:
             continue
+        pattern = r"\b" + re.escape(cand) + r"\b"
         for k, reader in lookup.items():
-            if cand in k or k in cand:
+            if re.search(pattern, k):
                 return reader
+
+    # 3. Fallback ไปที่รูปที่ผู้ใช้แนบหรือภาพแรกเฉพาะเมื่อไม่มีชื่อตรง
+    if fallback_reader is not None:
+        return fallback_reader
     if lookup:
         return next(iter(lookup.values()))
-    return fallback_reader
+    return None
 
 
 def _wrap_text_lines(text, max_chars=54, max_lines=2):
@@ -308,7 +316,6 @@ def draw_single_page(
     c.setLineWidth(1)
     c.line(44, divider_y, PAGE_W - 44, divider_y)
 
-    # เติมพื้นที่หน้ากระดาษให้เต็มตามจำนวนโจทย์และรูปแบบเลย์เอาต์
     usable_questions = questions[:12]
     if layout_mode == "compact_3x4" and len(usable_questions) >= 9:
         cols = 3
@@ -368,7 +375,7 @@ def draw_single_page(
         if visual_mode != "auto_math" and reader:
             if kind == "count":
                 try:
-                    cnt = int(a_text) if a_text.isdigit() else int(vals.get("count", 1))
+                    cnt = int(vals.get("count", a_text if a_text.isdigit() else 1))
                 except Exception:
                     cnt = 1
                 _draw_icon_grid(c, reader, x + 10, vis_bottom, cnt, col_width - 24, vis_h)
