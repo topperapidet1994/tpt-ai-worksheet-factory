@@ -314,44 +314,81 @@ def _draw_icon_grid(c, reader, x, y, count, max_w, max_h, strike_last=0, is_bw=F
             c.line(ix + 2, iy + size - 2, ix + size - 2, iy + 2)
 
 
-def _compute_answer_slot(kind, x, box_bottom, col_width, vis_bottom, vis_h, is_answer_key, page_idx=0, card_idx=0):
-    """คำนวณตำแหน่ง (ax, ay, aw, ah, slot_pos) ของกรอบคำตอบตามเรื่อง และกันชนไม่ให้ทับโซนภาพ"""
-    if is_answer_key:
-        aw, ah = 74.0, 20.0
-    elif kind == "compare_pair":
-        aw, ah = 34.0, 24.0
-    elif kind == "pattern":
-        aw, ah = 36.0, 26.0
-    else:
-        aw, ah = 42.0, 22.0
+def _clamp_slot_to_card(ax, ay, aw, ah, x, box_bottom, col_width, box_h, strip_h=20.0):
+    pad = 6.0
+    aw = min(aw, max(24.0, col_width - 2 * pad))
+    ah = min(ah, max(18.0, box_h - strip_h - 2 * pad))
+    min_x = x + pad
+    max_x = x + col_width - pad - aw
+    min_y = box_bottom + pad
+    max_y = box_bottom + box_h - strip_h - pad - ah
+    ax = max(min_x, min(ax, max_x)) if max_x >= min_x else min_x
+    ay = max(min_y, min(ay, max_y)) if max_y >= min_y else min_y
+    return ax, ay, aw, ah
 
-    if kind == "compare_pair":
+
+def _compute_answer_slot(
+    kind,
+    answer_style,
+    x,
+    box_bottom,
+    col_width,
+    box_h,
+    vis_bottom,
+    vis_h,
+    is_answer_key,
+    page_idx=0,
+    card_idx=0,
+    strip_h=20.0,
+):
+    """คำนวณตำแหน่ง (ax, ay, aw, ah, pos, style) ของกรอบคำตอบตามเรื่อง + กันชนไม่ให้ทับโซนภาพ"""
+    style = (answer_style or "").strip().lower()
+    if not style:
+        if kind == "compare_pair":
+            style = "center_badge"
+        elif kind == "pattern":
+            style = "sequence_slot"
+        elif kind in ("add_pair", "sub_pair"):
+            style = "inline_box"
+        else:
+            style = ("bottom_tray", "inline_box", "choice_pills")[(page_idx + card_idx) % 3]
+
+    if is_answer_key:
+        aw, ah = 76.0, 20.0
+    elif style == "choice_pills":
+        aw, ah = min(84.0, col_width * 0.45), 22.0
+    elif style == "center_badge":
+        aw, ah = 36.0, 24.0
+    elif style == "sequence_slot":
+        aw, ah = 36.0, 26.0
+    elif style == "bottom_tray":
+        aw, ah = min(110.0, col_width * 0.55), 21.0
+    else:
+        aw, ah = 44.0, 22.0
+
+    if style == "center_badge":
         ax = x + (col_width - aw) / 2.0
         ay = vis_bottom + (vis_h - ah) / 2.0
-        return ax, ay, aw, ah, "center"
-
-    if kind == "pattern":
+        pos = "center"
+    elif style == "sequence_slot":
         ax = x + col_width - aw - 8.0
         ay = vis_bottom + (vis_h - ah) / 2.0
-        return ax, ay, aw, ah, "pattern_end"
-
-    if kind in ("add_pair", "sub_pair"):
-        ax = x + col_width - aw - 8.0
-        ay = vis_bottom + (vis_h - ah) / 2.0
-        return ax, ay, aw, ah, "equation_right"
-
-    variant = (page_idx + card_idx) % 3
-    if variant == 0:
+        pos = "right"
+    elif style == "choice_pills":
         ax = x + col_width - aw - 8.0
         ay = box_bottom + 6.0
-        return ax, ay, aw, ah, "bottom_right"
-    if variant == 1:
+        pos = "bottom_right"
+    elif style == "bottom_tray":
+        ax = x + (col_width - aw) / 2.0
+        ay = box_bottom + 5.0
+        pos = "bottom_center"
+    else:
         ax = x + col_width - aw - 8.0
         ay = vis_bottom + (vis_h - ah) / 2.0
-        return ax, ay, aw, ah, "mid_right"
-    ax = x + (col_width - aw) / 2.0
-    ay = box_bottom + 5.0
-    return ax, ay, aw, ah, "bottom_center"
+        pos = "right"
+
+    ax, ay, aw, ah = _clamp_slot_to_card(ax, ay, aw, ah, x, box_bottom, col_width, box_h, strip_h=strip_h)
+    return ax, ay, aw, ah, pos, style
 
 
 def _draw_pattern_strip(
@@ -470,6 +507,10 @@ def draw_single_page(
     fallback_reader = _prepare_image_reader(image_bytes, is_bw=is_bw, alpha=0.98)
     has_any_asset = bool(lookup or fallback_reader)
 
+    blueprints = design_data.get("page_blueprints") if isinstance(design_data.get("page_blueprints"), list) else []
+    page_bp = blueprints[page_idx] if page_idx < len(blueprints) and isinstance(blueprints[page_idx], dict) else {}
+    bp_answer_style = str(page_bp.get("answer_style") or "")
+
     for idx, item in enumerate(usable_questions[:max_items]):
         col = idx % cols
         row = idx // cols
@@ -501,6 +542,7 @@ def draw_single_page(
         raw_vals = item.get("vals")
         vals = raw_vals if isinstance(raw_vals, dict) else {}
         asset_name = str(vals.get("asset", ""))
+        item_answer_style = str(item.get("answer_style") or vals.get("answer_style") or bp_answer_style)
 
         # Zone 1: Question Header
         eff_q_size = 10.2 if cols == 3 else min(q_size, 12.0)
@@ -518,9 +560,20 @@ def draw_single_page(
         vis_h = max(24.0, vis_top - vis_bottom)
         vis_w = col_width - 16
 
-        # Zone 3: Answer Slot (คำนวณตำแหน่งตามเรื่อง + กันชนไม่ให้ทับโซนภาพ)
-        ax, ay, aw, ah, slot_pos = _compute_answer_slot(
-            kind, x, box_bottom, col_width, vis_bottom, vis_h, is_answer_key, page_idx=page_idx, card_idx=idx
+        # Zone 3: Answer Slot (คำนวณตำแหน่งตามเรื่อง/Activity Spec + กันชนไม่ให้ทับโซนภาพ)
+        ax, ay, aw, ah, slot_pos, resolved_style = _compute_answer_slot(
+            kind,
+            item_answer_style,
+            x,
+            box_bottom,
+            col_width,
+            box_h,
+            vis_bottom,
+            vis_h,
+            is_answer_key,
+            page_idx=page_idx,
+            card_idx=idx,
+            strip_h=strip_h,
         )
 
         # ปรับพื้นที่โซนภาพให้หลบกรอบคำตอบเสมอ
@@ -529,12 +582,10 @@ def draw_single_page(
         eff_vis_bottom = vis_bottom
         eff_vis_h = vis_h
 
-        if slot_pos in ("pattern_end", "equation_right", "mid_right"):
-            eff_vis_w = max(24.0, (ax - 6.0) - eff_vis_x)
-        elif slot_pos == "bottom_right":
+        if slot_pos in ("right", "bottom_right"):
             eff_vis_w = max(24.0, (ax - 6.0) - eff_vis_x)
         elif slot_pos == "bottom_center":
-            eff_vis_bottom = ay + ah + 4.0
+            eff_vis_bottom = ay + ah + 5.0
             eff_vis_h = max(20.0, vis_top - eff_vis_bottom)
 
         reader = _resolve_asset_reader(asset_name, q_text, lookup, fallback_reader=fallback_reader)
@@ -560,7 +611,6 @@ def draw_single_page(
                 cnt = _safe_int(vals.get("count", a_text if a_text.isdigit() else 1), 1)
                 _draw_icon_grid(c, reader, eff_vis_x, eff_vis_bottom, cnt, eff_vis_w, eff_vis_h, is_bw=is_bw, max_icon_size=40.0, rng=rng)
             elif reader is not None and kind == "compare_pair":
-                gap_mid = aw + 12.0
                 left_w = max(18.0, (ax - 6.0) - eff_vis_x)
                 right_x = ax + aw + 6.0
                 right_w = max(18.0, (x + col_width - 8.0) - right_x)
@@ -609,7 +659,11 @@ def draw_single_page(
             c.setStrokeColor(colors.HexColor(theme["border"]))
             c.setLineWidth(1.0)
             c.roundRect(ax, ay, aw, ah, 4, fill=1, stroke=1)
-            if kind == "pattern":
+            if resolved_style == "choice_pills" and aw >= 40:
+                c.setDash(2, 2)
+                c.line(ax + aw / 2.0, ay + 2, ax + aw / 2.0, ay + ah - 2)
+                c.setDash()
+            elif kind == "pattern" or resolved_style == "sequence_slot":
                 c.setFont(bold_font, 12)
                 c.setFillColor(colors.HexColor(theme["border"]))
                 c.drawCentredString(ax + aw / 2.0, ay + 7.0, "?")
