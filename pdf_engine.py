@@ -314,15 +314,51 @@ def _draw_icon_grid(c, reader, x, y, count, max_w, max_h, strike_last=0, is_bw=F
             c.line(ix + 2, iy + size - 2, ix + size - 2, iy + 2)
 
 
+def _compute_answer_slot(kind, x, box_bottom, col_width, vis_bottom, vis_h, is_answer_key, page_idx=0, card_idx=0):
+    """คำนวณตำแหน่ง (ax, ay, aw, ah, slot_pos) ของกรอบคำตอบตามเรื่อง และกันชนไม่ให้ทับโซนภาพ"""
+    if is_answer_key:
+        aw, ah = 74.0, 20.0
+    elif kind == "compare_pair":
+        aw, ah = 34.0, 24.0
+    elif kind == "pattern":
+        aw, ah = 36.0, 26.0
+    else:
+        aw, ah = 42.0, 22.0
+
+    if kind == "compare_pair":
+        ax = x + (col_width - aw) / 2.0
+        ay = vis_bottom + (vis_h - ah) / 2.0
+        return ax, ay, aw, ah, "center"
+
+    if kind == "pattern":
+        ax = x + col_width - aw - 8.0
+        ay = vis_bottom + (vis_h - ah) / 2.0
+        return ax, ay, aw, ah, "pattern_end"
+
+    if kind in ("add_pair", "sub_pair"):
+        ax = x + col_width - aw - 8.0
+        ay = vis_bottom + (vis_h - ah) / 2.0
+        return ax, ay, aw, ah, "equation_right"
+
+    variant = (page_idx + card_idx) % 3
+    if variant == 0:
+        ax = x + col_width - aw - 8.0
+        ay = box_bottom + 6.0
+        return ax, ay, aw, ah, "bottom_right"
+    if variant == 1:
+        ax = x + col_width - aw - 8.0
+        ay = vis_bottom + (vis_h - ah) / 2.0
+        return ax, ay, aw, ah, "mid_right"
+    ax = x + (col_width - aw) / 2.0
+    ay = box_bottom + 5.0
+    return ax, ay, aw, ah, "bottom_center"
+
+
 def _draw_pattern_strip(
     c,
     seq,
-    answer_asset,
-    is_answer_key,
     lookup,
     fallback_reader,
-    theme,
-    bold_font,
     x,
     vis_bottom,
     vis_w,
@@ -331,7 +367,7 @@ def _draw_pattern_strip(
     items = [str(s) for s in (seq or []) if str(s).strip()]
     if not items:
         return
-    slots = len(items) + 1
+    slots = len(items)
     gap = 4.0
     slot_size = max(14.0, min(vis_h - 4.0, (vis_w - gap * (slots - 1)) / slots))
     total_w = slots * slot_size + gap * (slots - 1)
@@ -343,29 +379,6 @@ def _draw_pattern_strip(
         if s_reader:
             c.drawImage(s_reader, sx, sy, width=slot_size, height=slot_size, preserveAspectRatio=True, mask="auto")
         sx += slot_size + gap
-
-    # ช่อง ? สำหรับลำดับ/แพทเทิร์น
-    c.setStrokeColor(colors.HexColor(theme["border"]))
-    c.setFillColor(colors.HexColor(theme["badge_bg"]) if is_answer_key else colors.white)
-    c.setLineWidth(1.0)
-    c.roundRect(sx, sy, slot_size, slot_size, 4, fill=1, stroke=1)
-    if is_answer_key and answer_asset:
-        ans_reader = _resolve_asset_reader(str(answer_asset), "", lookup, fallback_reader=None)
-        if ans_reader:
-            pad = 2.5
-            c.drawImage(
-                ans_reader,
-                sx + pad,
-                sy + pad,
-                width=max(8.0, slot_size - 2 * pad),
-                height=max(8.0, slot_size - 2 * pad),
-                preserveAspectRatio=True,
-                mask="auto",
-            )
-            return
-    c.setFont(bold_font, max(9.0, min(13.0, slot_size * 0.55)))
-    c.setFillColor(colors.HexColor(theme["border"]))
-    c.drawCentredString(sx + slot_size / 2.0, sy + slot_size * 0.30, "?")
 
 
 def draw_single_page(
@@ -499,33 +512,32 @@ def draw_single_page(
         if q_lines:
             c.drawString(x + 8, qy, q_lines[0])
 
-        # Zone 3: Answer Box (ว่างล้วนในหน้าโจทย์ / Ans: X ในหน้าเฉลย)
-        badge_h = 20
-        badge_y = box_bottom + 5
-        if is_answer_key:
-            badge_w = 72
-            c.setFillColor(colors.HexColor(theme["badge_bg"]))
-            c.setStrokeColor(answer_color)
-            c.setLineWidth(0.9)
-            c.roundRect(x + col_width - badge_w - 6, badge_y, badge_w, badge_h, 5, fill=1, stroke=1)
-            c.setFont(bold_font, 10)
-            c.setFillColor(answer_color)
-            ans_label = _wrap_text_lines(f"Ans: {a_text}", max_chars=12, max_lines=1)
-            c.drawCentredString(x + col_width - badge_w / 2 - 6, badge_y + 6, ans_label[0] if ans_label else f"Ans: {a_text}")
-        else:
-            badge_w = 40
-            c.setFillColor(colors.white)
-            c.setStrokeColor(colors.HexColor(theme["border"]))
-            c.setLineWidth(1.0)
-            c.roundRect(x + col_width - badge_w - 6, badge_y, badge_w, badge_h, 4, fill=1, stroke=1)
-
-        # Zone 2: Visual Area
+        # Base Visual Area
         vis_bottom = box_bottom + 5
         vis_top = box_top - strip_h - 3
         vis_h = max(24.0, vis_top - vis_bottom)
         vis_w = col_width - 16
-        reader = _resolve_asset_reader(asset_name, q_text, lookup, fallback_reader=fallback_reader)
 
+        # Zone 3: Answer Slot (คำนวณตำแหน่งตามเรื่อง + กันชนไม่ให้ทับโซนภาพ)
+        ax, ay, aw, ah, slot_pos = _compute_answer_slot(
+            kind, x, box_bottom, col_width, vis_bottom, vis_h, is_answer_key, page_idx=page_idx, card_idx=idx
+        )
+
+        # ปรับพื้นที่โซนภาพให้หลบกรอบคำตอบเสมอ
+        eff_vis_x = x + 8
+        eff_vis_w = vis_w
+        eff_vis_bottom = vis_bottom
+        eff_vis_h = vis_h
+
+        if slot_pos in ("pattern_end", "equation_right", "mid_right"):
+            eff_vis_w = max(24.0, (ax - 6.0) - eff_vis_x)
+        elif slot_pos == "bottom_right":
+            eff_vis_w = max(24.0, (ax - 6.0) - eff_vis_x)
+        elif slot_pos == "bottom_center":
+            eff_vis_bottom = ay + ah + 4.0
+            eff_vis_h = max(20.0, vis_top - eff_vis_bottom)
+
+        reader = _resolve_asset_reader(asset_name, q_text, lookup, fallback_reader=fallback_reader)
         should_draw_grid = has_any_asset and (
             visual_mode in ("topic_driven", "pattern_visual")
             or visual_mode != "auto_math"
@@ -537,47 +549,70 @@ def draw_single_page(
                 _draw_pattern_strip(
                     c,
                     vals.get("sequence"),
-                    vals.get("answer_asset") or a_text,
-                    is_answer_key,
                     lookup,
                     reader,
-                    theme,
-                    bold_font,
-                    x + 8,
-                    vis_bottom,
-                    vis_w - (80 if is_answer_key else 50),
-                    vis_h,
+                    eff_vis_x,
+                    eff_vis_bottom,
+                    eff_vis_w,
+                    eff_vis_h,
                 )
             elif reader is not None and kind == "count":
                 cnt = _safe_int(vals.get("count", a_text if a_text.isdigit() else 1), 1)
-                _draw_icon_grid(c, reader, x + 8, vis_bottom, cnt, vis_w, vis_h, is_bw=is_bw, max_icon_size=40.0, rng=rng)
+                _draw_icon_grid(c, reader, eff_vis_x, eff_vis_bottom, cnt, eff_vis_w, eff_vis_h, is_bw=is_bw, max_icon_size=40.0, rng=rng)
             elif reader is not None and kind == "compare_pair":
-                a_cnt = _safe_int(vals.get("a", 1), 1)
-                b_cnt = _safe_int(vals.get("b", 1), 1)
-                half_w = (vis_w - 22) / 2
+                gap_mid = aw + 12.0
+                left_w = max(18.0, (ax - 6.0) - eff_vis_x)
+                right_x = ax + aw + 6.0
+                right_w = max(18.0, (x + col_width - 8.0) - right_x)
                 c.setFont(bold_font, 9)
                 c.setFillColor(primary_text)
-                c.drawString(x + 8, vis_top - 9, "A")
-                _draw_icon_grid(c, reader, x + 18, vis_bottom, a_cnt, half_w - 8, vis_h - 8, is_bw=is_bw, max_icon_size=32.0, rng=rng)
-                c.drawString(x + col_width / 2 + 2, vis_top - 9, "B")
-                _draw_icon_grid(c, reader, x + col_width / 2 + 12, vis_bottom, b_cnt, half_w - 8, vis_h - 8, is_bw=is_bw, max_icon_size=32.0, rng=rng)
+                c.drawString(eff_vis_x, vis_top - 9, "A")
+                _draw_icon_grid(c, reader, eff_vis_x, eff_vis_bottom, _safe_int(vals.get("a", 1), 1), left_w, eff_vis_h - 8, is_bw=is_bw, max_icon_size=30.0, rng=rng)
+                c.drawString(right_x, vis_top - 9, "B")
+                _draw_icon_grid(c, reader, right_x, eff_vis_bottom, _safe_int(vals.get("b", 1), 1), right_w, eff_vis_h - 8, is_bw=is_bw, max_icon_size=30.0, rng=rng)
             elif reader is not None and kind == "add_pair":
                 a_cnt = _safe_int(vals.get("a", 1), 1)
                 b_cnt = _safe_int(vals.get("b", 1), 1)
-                half_w = (vis_w - 26) / 2
-                _draw_icon_grid(c, reader, x + 8, vis_bottom, a_cnt, half_w, vis_h, is_bw=is_bw, max_icon_size=32.0, rng=rng)
+                half_w = max(16.0, (eff_vis_w - 22.0) / 2.0)
+                _draw_icon_grid(c, reader, eff_vis_x, eff_vis_bottom, a_cnt, half_w, eff_vis_h, is_bw=is_bw, max_icon_size=30.0, rng=rng)
                 c.setFont(bold_font, 13)
                 c.setFillColor(primary_text)
-                c.drawCentredString(x + col_width / 2, vis_bottom + vis_h / 2 - 4, "+")
-                _draw_icon_grid(c, reader, x + col_width / 2 + 11, vis_bottom, b_cnt, half_w, vis_h, is_bw=is_bw, max_icon_size=32.0, rng=rng)
+                c.drawCentredString(eff_vis_x + half_w + 11.0, eff_vis_bottom + eff_vis_h / 2.0 - 4.0, "+")
+                _draw_icon_grid(c, reader, eff_vis_x + half_w + 22.0, eff_vis_bottom, b_cnt, half_w, eff_vis_h, is_bw=is_bw, max_icon_size=30.0, rng=rng)
             elif reader is not None and kind == "sub_pair":
                 a_cnt = _safe_int(vals.get("a", 2), 2)
                 b_cnt = _safe_int(vals.get("b", 1), 1)
-                _draw_icon_grid(c, reader, x + 8, vis_bottom, a_cnt, vis_w, vis_h, strike_last=b_cnt, is_bw=is_bw, max_icon_size=38.0, rng=rng)
+                _draw_icon_grid(c, reader, eff_vis_x, eff_vis_bottom, a_cnt, eff_vis_w, eff_vis_h, strike_last=b_cnt, is_bw=is_bw, max_icon_size=38.0, rng=rng)
             elif image_mode == "Per-Question Icon" and reader is not None:
-                c.drawImage(reader, x + 10, vis_bottom, width=32, height=32, preserveAspectRatio=True, mask="auto")
+                c.drawImage(reader, eff_vis_x, eff_vis_bottom, width=32, height=32, preserveAspectRatio=True, mask="auto")
         elif image_mode == "Per-Question Icon" and reader is not None:
-            c.drawImage(reader, x + 10, vis_bottom, width=32, height=32, preserveAspectRatio=True, mask="auto")
+            c.drawImage(reader, eff_vis_x, eff_vis_bottom, width=32, height=32, preserveAspectRatio=True, mask="auto")
+
+        # วาดกรอบคำตอบทับโซนว่างที่กันไว้แล้ว
+        if is_answer_key:
+            c.setFillColor(colors.HexColor(theme["badge_bg"]))
+            c.setStrokeColor(answer_color)
+            c.setLineWidth(0.9)
+            c.roundRect(ax, ay, aw, ah, 5, fill=1, stroke=1)
+            ans_asset = vals.get("answer_asset")
+            ans_reader = _resolve_asset_reader(str(ans_asset), "", lookup, fallback_reader=None) if (kind == "pattern" and ans_asset) else None
+            if ans_reader is not None:
+                pad = 2.5
+                c.drawImage(ans_reader, ax + pad, ay + pad, width=max(8.0, aw - 2 * pad), height=max(8.0, ah - 2 * pad), preserveAspectRatio=True, mask="auto")
+            else:
+                c.setFont(bold_font, 9.5)
+                c.setFillColor(answer_color)
+                ans_label = _wrap_text_lines(f"Ans: {a_text}", max_chars=12, max_lines=1)
+                c.drawCentredString(ax + aw / 2.0, ay + 6.0, ans_label[0] if ans_label else f"Ans: {a_text}")
+        else:
+            c.setFillColor(colors.white)
+            c.setStrokeColor(colors.HexColor(theme["border"]))
+            c.setLineWidth(1.0)
+            c.roundRect(ax, ay, aw, ah, 4, fill=1, stroke=1)
+            if kind == "pattern":
+                c.setFont(bold_font, 12)
+                c.setFillColor(colors.HexColor(theme["border"]))
+                c.drawCentredString(ax + aw / 2.0, ay + 7.0, "?")
 
 
 def build_pdf_bytes(
