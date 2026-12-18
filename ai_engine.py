@@ -23,10 +23,14 @@ def _generate_json(
     system_instruction: str | None = None,
     temperature: float = 0.7,
     model: str | None = None,
+    max_retries_per_model: int = 3,
 ):
-    models_to_try = [model] if model else DEFAULT_MODELS
-    last_error = None
+    if model:
+        models_to_try = [model] + [m for m in DEFAULT_MODELS if m != model]
+    else:
+        models_to_try = list(DEFAULT_MODELS)
 
+    last_error = None
     config = types.GenerateContentConfig(
         system_instruction=system_instruction,
         response_mime_type="application/json",
@@ -34,18 +38,23 @@ def _generate_json(
     )
 
     for m in models_to_try:
-        try:
-            response = client.models.generate_content(
-                model=m,
-                contents=contents,
-                config=config,
-            )
-            return json.loads(response.text)
-        except errors.APIError as e:
-            last_error = e
-            if e.code in (401, 403, 429):
-                raise RuntimeError(f"Gemini API Error ({e.code}) on {m}: {e.message}") from e
-            continue
+        for attempt in range(max_retries_per_model):
+            try:
+                response = client.models.generate_content(
+                    model=m,
+                    contents=contents,
+                    config=config,
+                )
+                return json.loads(response.text)
+            except errors.APIError as e:
+                last_error = e
+                if e.code in (401, 403):
+                    raise RuntimeError(f"Gemini API Error ({e.code}) on {m}: {e.message}") from e
+
+                if e.code in (503, 429, 500) and attempt < max_retries_per_model - 1:
+                    time.sleep(1.5 * (2 ** attempt))
+                    continue
+                break
 
     if last_error is not None:
         raise RuntimeError(f"Gemini API Error ({last_error.code}): {last_error.message}") from last_error
@@ -93,6 +102,61 @@ def analyze_and_design_tpt(
         contents=user_prompt,
         system_instruction=system_prompt,
         temperature=0.7,
+        model=model,
+    )
+
+
+def revise_design_tpt(
+    api_key: str,
+    design_data: dict,
+    edit_instruction: str,
+    model: str | None = None,
+):
+    """โหมดแก้ไข: ปรับชื่อ TPT, คำอธิบาย, คำชี้แจง หรือชุดโจทย์ตัวอย่างตามคำสั่ง"""
+    client = get_client(api_key)
+
+    prompt = f"""
+    Revise the following worksheet blueprint according to the user's edit instruction.
+    Keep the exact same JSON schema and preserve parts that are not requested to change.
+
+    Edit instruction:
+    {edit_instruction}
+
+    Current JSON:
+    {json.dumps(design_data, ensure_ascii=False)}
+    """
+
+    return _generate_json(
+        client=client,
+        contents=prompt,
+        temperature=0.6,
+        model=model,
+    )
+
+
+def revise_page_questions(
+    api_key: str,
+    design_data: dict,
+    questions: list,
+    edit_instruction: str,
+    model: str | None = None,
+):
+    """โหมดแก้ไขเฉพาะชุดโจทย์/เฉลยของหน้า"""
+    client = get_client(api_key)
+
+    prompt = f"""
+    Revise this worksheet page's questions and answers according to the edit instruction.
+    Title: {design_data.get('worksheet_header_title', '')}
+    Edit instruction: {edit_instruction}
+
+    Return strictly a JSON array of objects with keys "q" and "a":
+    {json.dumps(questions, ensure_ascii=False)}
+    """
+
+    return _generate_json(
+        client=client,
+        contents=prompt,
+        temperature=0.6,
         model=model,
     )
 
