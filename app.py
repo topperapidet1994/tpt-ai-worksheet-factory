@@ -65,15 +65,18 @@ selected_cat = st.session_state.get("selected_bank_category", "general")
 
 
 def _load_github_category_assets(repo, token, cat_name, branch="main"):
-    imgs = list_images_in_category(repo, token, cat_name)
+    imgs = list_images_in_category(repo, token, cat_name, branch=branch)
     loaded_bytes, loaded_names = [], []
     for it in imgs:
-        loaded_bytes.append(fetch_image_bytes(it["download_url"], repo, token, it["path"]))
-        loaded_names.append(it["name"])
+        raw = fetch_image_bytes(it["download_url"], repo, token, it["path"], branch=branch)
+        if raw:
+            loaded_bytes.append(raw)
+            loaded_names.append(it["name"])
     st.session_state["bank_bytes"] = loaded_bytes
     st.session_state["bank_names"] = loaded_names
     st.session_state["selected_bank_category"] = cat_name
     st.session_state.pop("preview_sig", None)
+    st.session_state.pop("preview_pdf", None)
     return loaded_bytes, loaded_names
 
 
@@ -88,6 +91,13 @@ def _ensure_assets_for_analysis(repo, token, cat_name, auto_fetch=True):
         except Exception:
             pass
     return cur_bytes, cur_names
+
+
+def _visual_mode_options():
+    opts = list(VISUAL_MODES)
+    if "topic_driven" not in opts:
+        opts.insert(0, "topic_driven")
+    return opts
 
 
 # --- Tabs ---
@@ -114,7 +124,7 @@ with tab1:
     cat_choices = ["(ใช้รูปที่โหลดอยู่/อัปโหลด)"]
     if gh_repo and gh_token:
         try:
-            gh_cats = list_categories(gh_repo, gh_token)
+            gh_cats = list_categories(gh_repo, gh_token, branch=gh_branch)
             cat_choices.extend(gh_cats)
         except Exception:
             pass
@@ -153,16 +163,20 @@ with tab1:
                         difficulty,
                         model=model_choice,
                         status_callback=lambda m: status_box.caption(m),
+                        asset_names=bank_names,
+                        category_label=selected_cat,
                     )
                     status_box.empty()
                     if isinstance(design, dict):
-                        design.setdefault("topic", topic)
+                        design["topic"] = topic
+                        design["grade"] = grade
+                        design["difficulty"] = difficulty
                     st.session_state["design"] = design
-                    if design.get("visual_mode"):
-                        st.session_state["visual_mode"] = design["visual_mode"]
+                    st.session_state["visual_mode"] = "topic_driven"
                     st.session_state.pop("full_pdf", None)
                     st.session_state.pop("all_pages", None)
                     st.session_state.pop("preview_sig", None)
+                    st.session_state.pop("preview_pdf", None)
                     st.success("ออกแบบเสร็จสมบูรณ์!")
             except Exception as e:
                 st.error(f"เกิดข้อผิดพลาด: {e}")
@@ -171,7 +185,7 @@ with tab1:
         d = st.session_state["design"]
         if isinstance(d, dict):
             d.setdefault("topic", st.session_state.get("selected_topic", topic))
-        active_vis = st.session_state.get("visual_mode") or d.get("visual_mode", "auto_math")
+        active_vis = st.session_state.get("visual_mode") or "topic_driven"
         with st.container(border=True):
             st.markdown("### ✨ Blueprint & TPT Showcase")
             m1, m2, m3, m4 = st.columns(4)
@@ -183,6 +197,8 @@ with tab1:
                 st.caption(
                     f"หัวกระดาษ: **{d.get('worksheet_header_title')}** | คำสั่ง: *{d.get('student_instructions', '')}*"
                 )
+            if d.get("mechanics"):
+                st.caption("กลไกตามหัวข้อ (mechanics): " + ", ".join(str(x) for x in d["mechanics"]))
 
         st.text_input("TPT Title", d.get("tpt_title", ""))
         st.text_input("Subtitle", d.get("tpt_subtitle", ""))
@@ -226,13 +242,15 @@ with tab1:
             try:
                 revised = revise_design_tpt(api_key, d, edit_note.strip(), model=model_choice)
                 if isinstance(revised, dict):
-                    revised.setdefault("topic", d.get("topic", topic))
+                    revised["topic"] = d.get("topic", topic)
+                    revised["grade"] = grade
+                    revised["difficulty"] = difficulty
                 st.session_state["design"] = revised
-                if revised.get("visual_mode"):
-                    st.session_state["visual_mode"] = revised["visual_mode"]
+                st.session_state["visual_mode"] = "topic_driven"
                 st.session_state.pop("full_pdf", None)
                 st.session_state.pop("all_pages", None)
                 st.session_state.pop("preview_sig", None)
+                st.session_state.pop("preview_pdf", None)
                 st.rerun()
             except Exception as e:
                 st.error(f"แก้ไขไม่สำเร็จ: {e}")
@@ -243,7 +261,7 @@ with tab2:
     else:
         d = st.session_state["design"]
         active_grade = st.session_state.get("selected_grade", "Kindergarten (อนุบาล)")
-        vis_mode = st.session_state.get("visual_mode") or d.get("visual_mode", "auto_math")
+        vis_mode = st.session_state.get("visual_mode") or "topic_driven"
         pages_src = st.session_state.get("all_pages") or [{"page_num": 1, "questions": d.get("sample_questions", [])}]
 
         page_styles_sig = tuple(
@@ -312,14 +330,14 @@ with tab3:
     else:
         d = st.session_state["design"]
         active_grade = st.session_state.get("selected_grade", "Kindergarten (อนุบาล)")
-        design_mode = d.get("visual_mode", "auto_math")
-        current_vis = st.session_state.get("visual_mode", design_mode)
-        default_vis_idx = VISUAL_MODES.index(current_vis) if current_vis in VISUAL_MODES else 0
+        vis_opts = _visual_mode_options()
+        current_vis = st.session_state.get("visual_mode") or "topic_driven"
+        default_vis_idx = vis_opts.index(current_vis) if current_vis in vis_opts else 0
 
         c1, c2, c3 = st.columns(3)
         gen_mode = c1.radio("วิธีสร้างโจทย์", ["⚡ Python สร้างเร็ว (ไม่ใช้ API)", "🤖 Gemini สร้าง"], index=0)
         variety_mode = c2.selectbox("ความหลากหลาย", ["High Variety", "Balanced Variety", "Classic Only"], index=0)
-        visual_mode = c3.selectbox("รูปแบบโจทย์จากภาพ", VISUAL_MODES, index=default_vis_idx)
+        visual_mode = c3.selectbox("รูปแบบโจทย์จากภาพ", vis_opts, index=default_vis_idx)
         st.session_state["visual_mode"] = visual_mode
 
         target_pages = st.slider("จำนวนหน้า (ไม่รวมเฉลย)", min_value=1, max_value=100, value=10)
@@ -336,6 +354,7 @@ with tab3:
                 design_for_gen = dict(d)
                 design_for_gen["visual_mode"] = visual_mode
                 design_for_gen.setdefault("topic", st.session_state.get("selected_topic", ""))
+                design_for_gen.setdefault("grade", active_grade)
 
                 if gen_mode.startswith("⚡"):
                     all_pages = generate_pages_python(
@@ -353,7 +372,18 @@ with tab3:
                     if not api_key:
                         st.error("กรุณาใส่ Gemini API Key ก่อนครับ")
                         st.stop()
-                    all_pages = generate_bulk_pages(api_key, design_for_gen, target_pages, model=model_choice)
+                    all_pages = generate_bulk_pages(
+                        api_key,
+                        design_for_gen,
+                        target_pages,
+                        model=model_choice,
+                        variety_mode=variety_mode,
+                        visual_mode=visual_mode,
+                        asset_names=bank_names,
+                        category_label=selected_cat,
+                        exclude_questions=st.session_state["global_seen_questions"],
+                        seed=None if seed_val == 0 else int(seed_val),
+                    )
 
                 for p in all_pages:
                     for item in p.get("questions", []):
@@ -378,6 +408,7 @@ with tab3:
                 )
                 st.session_state["full_pdf"] = full_pdf
                 st.session_state.pop("preview_sig", None)
+                st.session_state.pop("preview_pdf", None)
                 st.success(
                     f"สร้างสำเร็จ! ซ้ำในหน้าเดียวกัน: {audit['same_page_count']} | ซ้ำข้ามหน้า: {audit['cross_page_count']}"
                 )
@@ -421,7 +452,7 @@ with tab4:
         st.warning("กรอก GitHub Repo และ Fine-grained Token (Contents: Read & Write) ใน Sidebar -> ตั้งค่าเก็บภาพถาวรบน GitHub ก่อนครับ")
     else:
         try:
-            cats = list_categories(gh_repo, gh_token)
+            cats = list_categories(gh_repo, gh_token, branch=gh_branch)
         except Exception as e:
             cats = []
             st.error(f"ดึงรายการหมวดหมู่ไม่สำเร็จ: {e}")
@@ -479,7 +510,7 @@ with tab4:
                 st.error(f"ลบโฟลเดอร์ไม่สำเร็จ: {e}")
 
         try:
-            imgs = list_images_in_category(gh_repo, gh_token, active_cat)
+            imgs = list_images_in_category(gh_repo, gh_token, active_cat, branch=gh_branch)
         except Exception as e:
             imgs = []
             st.error(f"ดึงรายการรูปไม่สำเร็จ: {e}")
