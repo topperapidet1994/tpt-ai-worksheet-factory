@@ -1,4 +1,5 @@
 import io
+import random
 import re
 import textwrap
 import fitz
@@ -28,6 +29,20 @@ ROTATABLE_BORDERS = [
     "Scallop / Dotted",
 ]
 IMAGE_MODES = ["None", "Header Mascot", "Corner Stickers", "Watermark", "Per-Question Icon"]
+
+CARD_THEMES = [
+    {"bg": "#FFFFFF", "border": "#334155", "accent": "#0EA5E9", "badge_bg": "#F0F9FF", "radius": 8, "dash": None, "header_tint": "#F8FAFC"},
+    {"bg": "#FFFDF7", "border": "#92400E", "accent": "#D97706", "badge_bg": "#FEF3C7", "radius": 12, "dash": (4, 2), "header_tint": "#FFFBEB"},
+    {"bg": "#F7FFFB", "border": "#065F46", "accent": "#10B981", "badge_bg": "#ECFDF5", "radius": 6, "dash": None, "header_tint": "#F0FDF4"},
+    {"bg": "#FDF7FF", "border": "#6B21A8", "accent": "#A855F7", "badge_bg": "#FAF5FF", "radius": 14, "dash": (6, 3), "header_tint": "#FAF5FF"},
+    {"bg": "#F7FAFF", "border": "#1E40AF", "accent": "#3B82F6", "badge_bg": "#EFF6FF", "radius": 4, "dash": None, "header_tint": "#EFF6FF"},
+]
+
+BW_CARD_THEMES = [
+    {"bg": "#FFFFFF", "border": "#111827", "accent": "#111827", "badge_bg": "#F9FAFB", "radius": 8, "dash": None, "header_tint": "#F3F4F6"},
+    {"bg": "#FFFFFF", "border": "#374151", "accent": "#374151", "badge_bg": "#FFFFFF", "radius": 12, "dash": (4, 2), "header_tint": "#FFFFFF"},
+    {"bg": "#FFFFFF", "border": "#1F2937", "accent": "#1F2937", "badge_bg": "#F3F4F6", "radius": 5, "dash": (6, 3), "header_tint": "#F9FAFB"},
+]
 
 
 def _bold_font_for(font_name):
@@ -141,9 +156,10 @@ def _resolve_asset_reader(asset_name, q_text, lookup, fallback_reader=None):
 
 def _clean_question_text(q_text):
     txt = str(q_text or "")
-    txt = re.sub(r"\(\s*\]|\[\s*\)", "[___]", txt)
+    txt = re.sub(r"\s*[\(\[]?\s*_*\s*[\)\]]\s*", " ", txt)
     txt = txt.replace("rhinocero", "rhinoceros")
-    return " ".join(txt.split())
+    txt = re.sub(r"\s+([?:])", r"\1", txt)
+    return " ".join(txt.split()).strip()
 
 
 def _wrap_text_lines(text, max_chars=60, max_lines=2):
@@ -269,7 +285,7 @@ def _grid_cols_for_count(total):
     return 6
 
 
-def _draw_icon_grid(c, reader, x, y, count, max_w, max_h, strike_last=0, is_bw=False, max_icon_size=38.0):
+def _draw_icon_grid(c, reader, x, y, count, max_w, max_h, strike_last=0, is_bw=False, max_icon_size=40.0, rng=None):
     total = max(0, min(_safe_int(count, 0), 20))
     if total == 0:
         return
@@ -283,11 +299,12 @@ def _draw_icon_grid(c, reader, x, y, count, max_w, max_h, strike_last=0, is_bw=F
     grid_w = cols * size + (cols - 1) * gap
     start_x = x + max(0.0, (max_w - grid_w) / 2.0)
 
+    jitter = rng.choice([-1.2, 0.0, 1.2]) if rng else 0.0
     strike_start = max(0, total - max(0, _safe_int(strike_last, 0)))
     for i in range(total):
         r_idx = i // cols
         c_idx = i % cols
-        ix = start_x + c_idx * (size + gap)
+        ix = start_x + c_idx * (size + gap) + (jitter if (i % 2 == 1) else 0.0)
         iy = y + max_h - (r_idx + 1) * size - r_idx * gap
         c.drawImage(reader, ix, iy, width=size, height=size, preserveAspectRatio=True, mask="auto")
         if strike_last > 0 and i >= strike_start:
@@ -317,6 +334,10 @@ def draw_single_page(
 ):
     design_data = design_data if isinstance(design_data, dict) else {}
     questions = questions if isinstance(questions, list) else []
+    rng = random.Random(page_idx * 97 + (1000 if is_answer_key else 0) + len(questions))
+
+    themes = BW_CARD_THEMES if is_bw else CARD_THEMES
+    theme = themes[page_idx % len(themes)]
 
     draw_border(c, border_style, is_bw)
     _draw_bg_images(c, image_bytes, image_mode, is_bw, page_idx=page_idx)
@@ -324,9 +345,8 @@ def draw_single_page(
     title_size, inst_size, q_size = _resolve_sizes(grade)
     bold_font = _bold_font_for(font_name)
     primary_text = colors.black
-    accent_text = colors.black if is_bw else colors.HexColor("#1F4E78")
-    answer_color = colors.HexColor("#333333") if is_bw else colors.HexColor("#C0392B")
-    card_bg = colors.white if is_bw else colors.HexColor("#FAFBFD")
+    accent_text = colors.black if is_bw else colors.HexColor(theme["accent"])
+    answer_color = colors.HexColor("#111827") if is_bw else colors.HexColor("#B91C1C")
 
     # Metadata Row
     c.setFont(font_name, 9.5)
@@ -347,8 +367,8 @@ def draw_single_page(
     title_lines = _wrap_text_lines(title_text, max_chars=42, max_lines=1)
     c.drawCentredString(title_x, PAGE_H - 80, title_lines[0] if title_lines else title_text)
 
-    # Instructions (ไม่หักคำสั้นๆ โดดๆ)
-    inst_lines = _wrap_text_lines(design_data.get("student_instructions", ""), max_chars=66, max_lines=2)
+    # Instructions
+    inst_lines = _wrap_text_lines(design_data.get("student_instructions", ""), max_chars=68, max_lines=2)
     c.setFont(font_name, inst_size)
     c.setFillColor(primary_text)
     inst_y = PAGE_H - 102
@@ -357,7 +377,7 @@ def draw_single_page(
         inst_y -= (inst_size + 3.5)
 
     divider_y = min(inst_y - 4, PAGE_H - 134)
-    c.setStrokeColor(colors.grey if is_bw else colors.HexColor("#CBD5E1"))
+    c.setStrokeColor(colors.HexColor(theme["border"]))
     c.setLineWidth(1.0)
     c.line(44, divider_y, PAGE_W - 44, divider_y)
 
@@ -374,10 +394,10 @@ def draw_single_page(
     col_gap = 10 if cols == 3 else 12
     col_width = (PAGE_W - left_margin - right_margin - col_gap * (cols - 1)) / cols
     start_y = divider_y - 12
-    bottom_limit = 54
-    row_gap = 7
+    bottom_limit = 38
+    row_gap = 8
     row_height = (start_y - bottom_limit) / rows
-    box_h = max(62.0, row_height - row_gap)
+    box_h = max(64.0, row_height - row_gap)
 
     lookup = _build_asset_lookup(asset_bank, asset_names=asset_names, is_bw=is_bw)
     fallback_reader = _prepare_image_reader(image_bytes, is_bw=is_bw, alpha=0.98)
@@ -389,12 +409,22 @@ def draw_single_page(
         x = left_margin + col * (col_width + col_gap)
         box_top = start_y - row * row_height
         box_bottom = box_top - box_h
+        radius = min(theme["radius"], box_h / 4.0)
 
-        # Zone Card
-        c.setFillColor(card_bg)
-        c.setStrokeColor(colors.HexColor("#64748B") if is_bw else colors.HexColor("#CBD5E1"))
-        c.setLineWidth(0.8)
-        c.roundRect(x, box_bottom, col_width, box_h, 6, fill=1, stroke=1)
+        # Card Background + Varied Border Style
+        c.setFillColor(colors.HexColor(theme["bg"]))
+        c.setStrokeColor(colors.HexColor(theme["border"]))
+        c.setLineWidth(0.95)
+        if theme["dash"]:
+            c.setDash(*theme["dash"])
+        c.roundRect(x, box_bottom, col_width, box_h, radius, fill=1, stroke=1)
+        if theme["dash"]:
+            c.setDash()
+
+        # Subtle Top Header Strip inside Card
+        strip_h = 20
+        c.setFillColor(colors.HexColor(theme["header_tint"]))
+        c.rect(x + 1, box_top - strip_h, col_width - 2, strip_h - 1, fill=1, stroke=0)
 
         if not isinstance(item, dict):
             item = {"q": str(item or ""), "a": "", "kind": "math", "vals": {}}
@@ -406,39 +436,37 @@ def draw_single_page(
         asset_name = str(vals.get("asset", ""))
 
         # Zone 1: Question Header
-        eff_q_size = 10.5 if cols == 3 else min(q_size, 12.5)
+        eff_q_size = 10.2 if cols == 3 else min(q_size, 12.0)
         full_q = f"{idx + 1}. {q_text}"
         q_lines = _wrap_text_lines(full_q, max_chars=34 if cols == 3 else 48, max_lines=1)
         c.setFont(bold_font, eff_q_size)
         c.setFillColor(primary_text)
-        qy = box_top - eff_q_size - 5
+        qy = box_top - 14
         if q_lines:
             c.drawString(x + 8, qy, q_lines[0])
 
-        # Zone 3: Compact Corner Answer / Student Box (ไม่กินความกว้างกริดภาพ)
-        badge_h = 18
-        badge_y = box_bottom + 4
+        # Zone 3: Answer Box (ว่างล้วนในหน้าโจทย์ / Ans: X ในหน้าเฉลย)
+        badge_h = 20
+        badge_y = box_bottom + 5
         if is_answer_key:
-            badge_w = 76
-            c.setFillColor(colors.HexColor("#F1F5F9") if is_bw else colors.HexColor("#FEF2F2"))
+            badge_w = 72
+            c.setFillColor(colors.HexColor(theme["badge_bg"]))
             c.setStrokeColor(answer_color)
-            c.setLineWidth(0.7)
-            c.roundRect(x + col_width - badge_w - 5, badge_y, badge_w, badge_h, 4, fill=1, stroke=1)
+            c.setLineWidth(0.9)
+            c.roundRect(x + col_width - badge_w - 6, badge_y, badge_w, badge_h, 5, fill=1, stroke=1)
             c.setFont(bold_font, 10)
             c.setFillColor(answer_color)
-            c.drawCentredString(x + col_width - badge_w / 2 - 5, badge_y + 5, f"Ans: {a_text}")
+            c.drawCentredString(x + col_width - badge_w / 2 - 6, badge_y + 6, f"Ans: {a_text}")
         else:
-            badge_w = 48
-            c.setStrokeColor(colors.HexColor("#94A3B8"))
-            c.setLineWidth(0.7)
-            c.roundRect(x + col_width - badge_w - 5, badge_y, badge_w, badge_h, 4, fill=0, stroke=1)
-            c.setFont(font_name, 8)
-            c.setFillColor(colors.HexColor("#64748B"))
-            c.drawCentredString(x + col_width - badge_w / 2 - 5, badge_y + 5, "Answer")
+            badge_w = 40
+            c.setFillColor(colors.white)
+            c.setStrokeColor(colors.HexColor(theme["border"]))
+            c.setLineWidth(1.0)
+            c.roundRect(x + col_width - badge_w - 6, badge_y, badge_w, badge_h, 4, fill=1, stroke=1)
 
-        # Zone 2: Visual Area (ขยายเต็มความกว้างกล่องให้ภาพใหญ่ชัด)
+        # Zone 2: Visual Area
         vis_bottom = box_bottom + 5
-        vis_top = qy - 4
+        vis_top = box_top - strip_h - 3
         vis_h = max(24.0, vis_top - vis_bottom)
         vis_w = col_width - 16
         reader = _resolve_asset_reader(asset_name, q_text, lookup, fallback_reader=fallback_reader)
@@ -450,7 +478,7 @@ def draw_single_page(
         if should_draw_grid:
             if kind == "count":
                 cnt = _safe_int(vals.get("count", a_text if a_text.isdigit() else 1), 1)
-                _draw_icon_grid(c, reader, x + 8, vis_bottom, cnt, vis_w, vis_h, is_bw=is_bw, max_icon_size=40.0)
+                _draw_icon_grid(c, reader, x + 8, vis_bottom, cnt, vis_w, vis_h, is_bw=is_bw, max_icon_size=40.0, rng=rng)
             elif kind == "compare_pair":
                 a_cnt = _safe_int(vals.get("a", 1), 1)
                 b_cnt = _safe_int(vals.get("b", 1), 1)
@@ -458,35 +486,26 @@ def draw_single_page(
                 c.setFont(bold_font, 9)
                 c.setFillColor(primary_text)
                 c.drawString(x + 8, vis_top - 9, "A")
-                _draw_icon_grid(c, reader, x + 18, vis_bottom, a_cnt, half_w - 8, vis_h - 8, is_bw=is_bw, max_icon_size=32.0)
+                _draw_icon_grid(c, reader, x + 18, vis_bottom, a_cnt, half_w - 8, vis_h - 8, is_bw=is_bw, max_icon_size=32.0, rng=rng)
                 c.drawString(x + col_width / 2 + 2, vis_top - 9, "B")
-                _draw_icon_grid(c, reader, x + col_width / 2 + 12, vis_bottom, b_cnt, half_w - 8, vis_h - 8, is_bw=is_bw, max_icon_size=32.0)
+                _draw_icon_grid(c, reader, x + col_width / 2 + 12, vis_bottom, b_cnt, half_w - 8, vis_h - 8, is_bw=is_bw, max_icon_size=32.0, rng=rng)
             elif kind == "add_pair":
                 a_cnt = _safe_int(vals.get("a", 1), 1)
                 b_cnt = _safe_int(vals.get("b", 1), 1)
                 half_w = (vis_w - 26) / 2
-                _draw_icon_grid(c, reader, x + 8, vis_bottom, a_cnt, half_w, vis_h, is_bw=is_bw, max_icon_size=32.0)
+                _draw_icon_grid(c, reader, x + 8, vis_bottom, a_cnt, half_w, vis_h, is_bw=is_bw, max_icon_size=32.0, rng=rng)
                 c.setFont(bold_font, 13)
                 c.setFillColor(primary_text)
                 c.drawCentredString(x + col_width / 2, vis_bottom + vis_h / 2 - 4, "+")
-                _draw_icon_grid(c, reader, x + col_width / 2 + 11, vis_bottom, b_cnt, half_w, vis_h, is_bw=is_bw, max_icon_size=32.0)
+                _draw_icon_grid(c, reader, x + col_width / 2 + 11, vis_bottom, b_cnt, half_w, vis_h, is_bw=is_bw, max_icon_size=32.0, rng=rng)
             elif kind == "sub_pair":
                 a_cnt = _safe_int(vals.get("a", 2), 2)
                 b_cnt = _safe_int(vals.get("b", 1), 1)
-                _draw_icon_grid(c, reader, x + 8, vis_bottom, a_cnt, vis_w, vis_h, strike_last=b_cnt, is_bw=is_bw, max_icon_size=38.0)
+                _draw_icon_grid(c, reader, x + 8, vis_bottom, a_cnt, vis_w, vis_h, strike_last=b_cnt, is_bw=is_bw, max_icon_size=38.0, rng=rng)
             elif image_mode == "Per-Question Icon":
                 c.drawImage(reader, x + 10, vis_bottom, width=32, height=32, preserveAspectRatio=True, mask="auto")
         elif image_mode == "Per-Question Icon" and reader:
             c.drawImage(reader, x + 10, vis_bottom, width=32, height=32, preserveAspectRatio=True, mask="auto")
-
-    # Footer
-    c.setFont(font_name, 8.8)
-    c.setFillColor(colors.HexColor("#475569"))
-    c.drawCentredString(
-        PAGE_W / 2,
-        36,
-        f"Page {page_num}  |  8.5 x 11 in (US Letter)  |  Answer Key Included",
-    )
 
 
 def build_pdf_bytes(
