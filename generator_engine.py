@@ -18,7 +18,11 @@ def _infer_spec_from_design(design_data: dict) -> dict:
     else:
         op = "add"
 
-    no_regroup = ("without regrouping" in text) or ("no regrouping" in text) or ("ไม่มีทด" in text)
+    no_regroup = (
+        ("without regrouping" in text)
+        or ("no regrouping" in text)
+        or ("ไม่มีทด" in text)
+    )
     if "3-digit" in text or "3 digit" in text:
         low, high = 100, 999
     elif "1-digit" in text or "single digit" in text:
@@ -47,7 +51,13 @@ def _has_borrow_sub(a: int, b: int) -> bool:
     return False
 
 
-def generate_pages_python(design_data: dict, total_pages: int, items_per_page: int = 12, seed: int | None = None) -> list:
+def generate_pages_python(
+    design_data: dict,
+    total_pages: int,
+    items_per_page: int = 12,
+    seed: int | None = None,
+) -> list:
+    """สร้างโจทย์และเฉลยสูงสุด 100 หน้าด้วย Python ล้วน (เร็วมาก ไม่เรียก API)"""
     rng = random.Random(seed)
     spec = _infer_spec_from_design(design_data)
     seen_q = set()
