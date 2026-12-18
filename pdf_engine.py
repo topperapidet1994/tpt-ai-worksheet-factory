@@ -314,6 +314,60 @@ def _draw_icon_grid(c, reader, x, y, count, max_w, max_h, strike_last=0, is_bw=F
             c.line(ix + 2, iy + size - 2, ix + size - 2, iy + 2)
 
 
+def _draw_pattern_strip(
+    c,
+    seq,
+    answer_asset,
+    is_answer_key,
+    lookup,
+    fallback_reader,
+    theme,
+    bold_font,
+    x,
+    vis_bottom,
+    vis_w,
+    vis_h,
+):
+    items = [str(s) for s in (seq or []) if str(s).strip()]
+    if not items:
+        return
+    slots = len(items) + 1
+    gap = 4.0
+    slot_size = max(14.0, min(vis_h - 4.0, (vis_w - gap * (slots - 1)) / slots))
+    total_w = slots * slot_size + gap * (slots - 1)
+    sx = x + max(0.0, (vis_w - total_w) / 2.0)
+    sy = vis_bottom + (vis_h - slot_size) / 2.0
+
+    for s_name in items:
+        s_reader = _resolve_asset_reader(s_name, "", lookup, fallback_reader=fallback_reader)
+        if s_reader:
+            c.drawImage(s_reader, sx, sy, width=slot_size, height=slot_size, preserveAspectRatio=True, mask="auto")
+        sx += slot_size + gap
+
+    # ช่อง ? สำหรับลำดับ/แพทเทิร์น
+    c.setStrokeColor(colors.HexColor(theme["border"]))
+    c.setFillColor(colors.HexColor(theme["badge_bg"]) if is_answer_key else colors.white)
+    c.setLineWidth(1.0)
+    c.roundRect(sx, sy, slot_size, slot_size, 4, fill=1, stroke=1)
+    if is_answer_key and answer_asset:
+        ans_reader = _resolve_asset_reader(str(answer_asset), "", lookup, fallback_reader=None)
+        if ans_reader:
+            pad = 2.5
+            c.drawImage(
+                ans_reader,
+                sx + pad,
+                sy + pad,
+                width=max(8.0, slot_size - 2 * pad),
+                height=max(8.0, slot_size - 2 * pad),
+                preserveAspectRatio=True,
+                mask="auto",
+            )
+            return
+    c.setFont(bold_font, max(9.0, min(13.0, slot_size * 0.55)))
+    c.setFillColor(colors.HexColor(theme["border"]))
+    c.drawCentredString(sx + slot_size / 2.0, sy + slot_size * 0.30, "?")
+
+
 def draw_single_page(
     c,
     design_data,
@@ -328,7 +382,7 @@ def draw_single_page(
     image_mode="None",
     asset_bank=None,
     asset_names=None,
-    visual_mode="auto_math",
+    visual_mode="topic_driven",
     layout_mode="grid_2x6",
     page_idx=0,
 ):
@@ -456,7 +510,8 @@ def draw_single_page(
             c.roundRect(x + col_width - badge_w - 6, badge_y, badge_w, badge_h, 5, fill=1, stroke=1)
             c.setFont(bold_font, 10)
             c.setFillColor(answer_color)
-            c.drawCentredString(x + col_width - badge_w / 2 - 6, badge_y + 6, f"Ans: {a_text}")
+            ans_label = _wrap_text_lines(f"Ans: {a_text}", max_chars=12, max_lines=1)
+            c.drawCentredString(x + col_width - badge_w / 2 - 6, badge_y + 6, ans_label[0] if ans_label else f"Ans: {a_text}")
         else:
             badge_w = 40
             c.setFillColor(colors.white)
@@ -471,15 +526,32 @@ def draw_single_page(
         vis_w = col_width - 16
         reader = _resolve_asset_reader(asset_name, q_text, lookup, fallback_reader=fallback_reader)
 
-        should_draw_grid = has_any_asset and reader is not None and (
-            visual_mode != "auto_math" or kind in ("count", "compare_pair", "add_pair", "sub_pair")
+        should_draw_grid = has_any_asset and (
+            visual_mode in ("topic_driven", "pattern_visual")
+            or visual_mode != "auto_math"
+            or kind in ("count", "compare_pair", "add_pair", "sub_pair", "pattern")
         )
 
         if should_draw_grid:
-            if kind == "count":
+            if kind == "pattern":
+                _draw_pattern_strip(
+                    c,
+                    vals.get("sequence"),
+                    vals.get("answer_asset") or a_text,
+                    is_answer_key,
+                    lookup,
+                    reader,
+                    theme,
+                    bold_font,
+                    x + 8,
+                    vis_bottom,
+                    vis_w - (80 if is_answer_key else 50),
+                    vis_h,
+                )
+            elif reader is not None and kind == "count":
                 cnt = _safe_int(vals.get("count", a_text if a_text.isdigit() else 1), 1)
                 _draw_icon_grid(c, reader, x + 8, vis_bottom, cnt, vis_w, vis_h, is_bw=is_bw, max_icon_size=40.0, rng=rng)
-            elif kind == "compare_pair":
+            elif reader is not None and kind == "compare_pair":
                 a_cnt = _safe_int(vals.get("a", 1), 1)
                 b_cnt = _safe_int(vals.get("b", 1), 1)
                 half_w = (vis_w - 22) / 2
@@ -489,7 +561,7 @@ def draw_single_page(
                 _draw_icon_grid(c, reader, x + 18, vis_bottom, a_cnt, half_w - 8, vis_h - 8, is_bw=is_bw, max_icon_size=32.0, rng=rng)
                 c.drawString(x + col_width / 2 + 2, vis_top - 9, "B")
                 _draw_icon_grid(c, reader, x + col_width / 2 + 12, vis_bottom, b_cnt, half_w - 8, vis_h - 8, is_bw=is_bw, max_icon_size=32.0, rng=rng)
-            elif kind == "add_pair":
+            elif reader is not None and kind == "add_pair":
                 a_cnt = _safe_int(vals.get("a", 1), 1)
                 b_cnt = _safe_int(vals.get("b", 1), 1)
                 half_w = (vis_w - 26) / 2
@@ -498,13 +570,13 @@ def draw_single_page(
                 c.setFillColor(primary_text)
                 c.drawCentredString(x + col_width / 2, vis_bottom + vis_h / 2 - 4, "+")
                 _draw_icon_grid(c, reader, x + col_width / 2 + 11, vis_bottom, b_cnt, half_w, vis_h, is_bw=is_bw, max_icon_size=32.0, rng=rng)
-            elif kind == "sub_pair":
+            elif reader is not None and kind == "sub_pair":
                 a_cnt = _safe_int(vals.get("a", 2), 2)
                 b_cnt = _safe_int(vals.get("b", 1), 1)
                 _draw_icon_grid(c, reader, x + 8, vis_bottom, a_cnt, vis_w, vis_h, strike_last=b_cnt, is_bw=is_bw, max_icon_size=38.0, rng=rng)
-            elif image_mode == "Per-Question Icon":
+            elif image_mode == "Per-Question Icon" and reader is not None:
                 c.drawImage(reader, x + 10, vis_bottom, width=32, height=32, preserveAspectRatio=True, mask="auto")
-        elif image_mode == "Per-Question Icon" and reader:
+        elif image_mode == "Per-Question Icon" and reader is not None:
             c.drawImage(reader, x + 10, vis_bottom, width=32, height=32, preserveAspectRatio=True, mask="auto")
 
 
@@ -520,7 +592,7 @@ def build_pdf_bytes(
     image_mode="None",
     asset_bank=None,
     asset_names=None,
-    visual_mode="auto_math",
+    visual_mode="topic_driven",
 ):
     buffer = io.BytesIO()
     c = canvas.Canvas(buffer, pagesize=letter)
