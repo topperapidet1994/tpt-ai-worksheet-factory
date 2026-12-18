@@ -2,7 +2,9 @@ import random
 import re
 
 VISUAL_MODES = [
+    "topic_driven",
     "auto_math",
+    "pattern_visual",
     "counting_objects",
     "more_or_less",
     "compare_gt_lt",
@@ -34,17 +36,33 @@ DEFAULT_ASSETS = [
 ASSET_ALIASES = {
     "lama": "llama",
     "leo": "lion",
+    "rhinocero": "rhinoceros",
+    "rhinoceros": "rhinoceros",
     "sloths": "sloth",
     "birds": "bird",
     "apples": "apple",
 }
 
+ALL_MECHANICS = [
+    "pattern_seq",
+    "pattern_missing",
+    "pattern_odd",
+    "count",
+    "compare_pair",
+    "add_pair",
+    "sub_pair",
+    "missing_part",
+    "skip_count",
+    "odd_even",
+]
+
 SUBTYPES_BY_MODE = {
-    "counting_objects": ["count_write", "circle_number", "how_many_box", "match_total"],
-    "more_or_less": ["circle_more", "circle_fewer", "diff_how_many", "pick_group"],
-    "compare_gt_lt": ["compare_sign", "circle_greater", "circle_less", "equal_or_not"],
-    "add_visual": ["add_horizontal", "add_missing_b", "add_missing_a", "add_compare_sum"],
-    "sub_visual": ["sub_horizontal", "sub_take_away", "sub_missing", "sub_check_left"],
+    "pattern_visual": ["pattern_seq", "pattern_missing", "pattern_odd"],
+    "counting_objects": ["count", "skip_count"],
+    "more_or_less": ["compare_pair"],
+    "compare_gt_lt": ["compare_pair"],
+    "add_visual": ["add_pair", "missing_part"],
+    "sub_visual": ["sub_pair", "missing_part"],
 }
 
 
@@ -56,40 +74,48 @@ def clean_asset_label(raw_name: str) -> str:
     clean = " ".join(base.split()).strip()
     if clean in ASSET_ALIASES:
         clean = ASSET_ALIASES[clean]
-    if clean.endswith("s") and len(clean) > 3 and not clean.endswith("ss"):
+    if clean.endswith("s") and len(clean) > 3 and not clean.endswith(("ss", "us", "is")):
         singular = clean[:-1]
         clean = ASSET_ALIASES.get(singular, singular)
     return clean or "animal"
 
 
-def _detect_mode_from_design(design_data: dict, visual_mode: str) -> str:
+def _extract_topic_mechanics(design_data: dict, visual_mode: str) -> list[str]:
     vm = (visual_mode or "").strip().lower()
-    if vm in ("counting_objects", "more_or_less", "compare_gt_lt", "add_visual", "sub_visual"):
-        return vm
-    if vm == "auto_math":
-        ai_vm = str((design_data or {}).get("visual_mode") or "").strip().lower()
-        if ai_vm in ("counting_objects", "more_or_less", "compare_gt_lt", "add_visual", "sub_visual"):
-            return ai_vm
+    if vm in SUBTYPES_BY_MODE:
+        return SUBTYPES_BY_MODE[vm]
+
+    raw_mech = (design_data or {}).get("mechanics")
+    if isinstance(raw_mech, list):
+        valid = [str(m).strip().lower() for m in raw_mech if str(m).strip().lower() in ALL_MECHANICS]
+        if valid:
+            return valid
 
     blob = " ".join([
         str(design_data.get("topic", "")),
+        str(design_data.get("domain", "")),
         str(design_data.get("worksheet_header_title", "")),
         str(design_data.get("tpt_title", "")),
-        str(design_data.get("tpt_subtitle", "")),
         str(design_data.get("student_instructions", "")),
     ]).lower()
 
+    detected = []
+    if any(k in blob for k in ("pattern", "sequence", "repeat", "แพทเทิร์น", "แบบรูป")):
+        detected.extend(["pattern_seq", "pattern_missing", "pattern_odd"])
+    if any(k in blob for k in ("skip", "count by", "นับเพิ่มทีละ")):
+        detected.append("skip_count")
+    if any(k in blob for k in ("odd", "even", "คู่", "คี่")):
+        detected.append("odd_even")
     if any(k in blob for k in ("subtract", "subtraction", "minus", "take away", "ลบ")):
-        return "sub_visual"
+        detected.extend(["sub_pair", "missing_part"])
     if any(k in blob for k in ("add", "addition", "plus", "sum", "บวก")):
-        return "add_visual"
-    if any(k in blob for k in ("compare", "greater", "less than", "เปรียบเทียบ", "มากกว่า", "น้อยกว่า")):
-        return "compare_gt_lt"
-    if any(k in blob for k in ("more or less", "fewer", "difference")):
-        return "more_or_less"
+        detected.extend(["add_pair", "missing_part"])
+    if any(k in blob for k in ("compare", "greater", "less than", "more or less", "fewer", "เปรียบเทียบ")):
+        detected.append("compare_pair")
     if any(k in blob for k in ("count", "counting", "how many", "นับ")):
-        return "counting_objects"
-    return "auto_math"
+        detected.append("count")
+
+    return detected or ["count", "pattern_seq", "compare_pair"]
 
 
 def _resolve_bounds(grade: str, design_data: dict) -> tuple[int, int]:
@@ -118,117 +144,136 @@ def _pick_border(rng: random.Random, last_border: str | None) -> str:
     return rng.choice(choices) if choices else BORDER_CYCLE[0]
 
 
-def _pick_subtype(
+def _pick_mechanic(
     rng: random.Random,
-    mode: str,
+    mechanics: list[str],
+    primary_mech: str,
     page_idx: int,
     variety_mode: str,
-    preferred_subtypes: list | None = None,
+    item_idx: int,
 ) -> str:
-    pool = [s for s in (preferred_subtypes or []) if s in SUBTYPES_BY_MODE.get(mode, [])]
-    if not pool:
-        pool = SUBTYPES_BY_MODE.get(mode, ["count_write"])
     if variety_mode == "Classic Only":
-        return pool[0]
+        return primary_mech
     if variety_mode == "Balanced Variety":
-        return pool[(page_idx // 2) % len(pool)]
-    return rng.choice(pool)
+        return mechanics[(page_idx + item_idx) % len(mechanics)]
+    return rng.choice(mechanics) if rng.random() < 0.75 else mechanics[(page_idx + item_idx) % len(mechanics)]
 
 
-def _build_question(
+def _build_universal_question(
     rng: random.Random,
-    mode: str,
-    subtype: str,
-    asset: str,
+    mech: str,
+    assets: list[str],
     max_count: int,
     max_sum: int,
+    page_idx: int,
     show_asset_tag: bool = True,
 ) -> dict:
+    pool = assets if len(assets) >= 3 else list(DEFAULT_ASSETS)
+    asset = rng.choice(pool)
     tag = f" ({asset})" if show_asset_tag else ""
 
-    if mode == "counting_objects":
-        cnt = rng.randint(1, max_count)
-        if subtype == "circle_number":
-            opts = sorted({cnt, max(1, (cnt % max_count) + 1), max(1, ((cnt + 2) % max_count) + 1)})
-            q = f"Circle{tag}: {' / '.join(map(str, opts))}"
-        elif subtype == "how_many_box":
-            q = f"How many {asset}? [___]"
-        elif subtype == "match_total":
-            q = f"Total{tag}: ___"
-        else:
-            q = f"Count{tag}: ___"
-        return {"q": q, "a": str(cnt), "kind": "count", "vals": {"asset": asset, "count": cnt}}
+    if mech in ("pattern_seq", "pattern_missing", "pattern_odd"):
+        a, b, c_item = rng.sample(pool, 3)
+        if mech == "pattern_odd":
+            seq = [a, a, b]
+            return {
+                "q": f"Odd one out: {a}, {a}, {b}",
+                "a": b,
+                "kind": "pattern",
+                "vals": {"asset": a, "sequence": seq, "answer_asset": b},
+            }
+        if mech == "pattern_missing":
+            seq = [a, b, a, b, a]
+            return {
+                "q": f"Missing: {a}, {b}, ?, {b}, {a}",
+                "a": a,
+                "kind": "pattern",
+                "vals": {"asset": a, "sequence": seq, "answer_asset": a},
+            }
+        rule = page_idx % 3
+        if rule == 1:
+            seq = [a, a, b, a, a]
+            return {
+                "q": f"AAB ({a}/{b}): {a}, {a}, {b}, {a}, {a}, ?",
+                "a": b,
+                "kind": "pattern",
+                "vals": {"asset": a, "sequence": seq, "answer_asset": b},
+            }
+        if rule == 2:
+            seq = [a, b, c_item, a, b]
+            return {
+                "q": f"ABC: {a}, {b}, {c_item}, {a}, {b}, ?",
+                "a": c_item,
+                "kind": "pattern",
+                "vals": {"asset": a, "sequence": seq, "answer_asset": c_item},
+            }
+        seq = [a, b, a, b, a]
+        return {
+            "q": f"AB ({a}/{b}): {a}, {b}, {a}, {b}, {a}, ?",
+            "a": b,
+            "kind": "pattern",
+            "vals": {"asset": a, "sequence": seq, "answer_asset": b},
+        }
 
-    if mode == "more_or_less":
+    if mech == "skip_count":
+        step = rng.choice([2, 5, 10])
+        start = step * rng.randint(1, 4)
+        seq_nums = [start + step * i for i in range(4)]
+        ans = seq_nums[-1] + step
+        return {
+            "q": f"Skip +{step}: {', '.join(map(str, seq_nums))}, ?",
+            "a": str(ans),
+            "kind": "count",
+            "vals": {"asset": asset, "count": min(max_count, step)},
+        }
+
+    if mech == "odd_even":
+        n = rng.randint(1, max_sum)
+        return {
+            "q": f"Odd or Even: {n}",
+            "a": "Even" if n % 2 == 0 else "Odd",
+            "kind": "count",
+            "vals": {"asset": asset, "count": min(max_count, max(1, n % 10 or 1))},
+        }
+
+    if mech == "compare_pair":
         a_cnt = rng.randint(1, max_count)
         b_cnt = rng.randint(1, max_count)
-        while b_cnt == a_cnt:
-            b_cnt = rng.randint(1, max_count)
-        if subtype == "diff_how_many":
-            q = f"Difference{tag}: |A - B| = ___"
-            a = str(abs(a_cnt - b_cnt))
-        elif subtype == "pick_group":
-            ask_more = rng.choice([True, False])
-            q = f"Pick {'more' if ask_more else 'fewer'}{tag}:"
-            a = "A" if (a_cnt > b_cnt if ask_more else a_cnt < b_cnt) else "B"
+        mode_pick = page_idx % 3
+        if mode_pick == 1:
+            ans = "A" if a_cnt > b_cnt else ("B" if b_cnt > a_cnt else "=")
+            q = f"More{tag}: A or B?"
+        elif mode_pick == 2:
+            ans = "A" if a_cnt < b_cnt else ("B" if b_cnt < a_cnt else "=")
+            q = f"Fewer{tag}: A or B?"
         else:
-            ask_more = subtype != "circle_fewer"
-            q = f"Circle {'more' if ask_more else 'fewer'}{tag}:"
-            a = "A" if (a_cnt > b_cnt if ask_more else a_cnt < b_cnt) else "B"
-        return {"q": q, "a": a, "kind": "compare_pair", "vals": {"asset": asset, "a": a_cnt, "b": b_cnt}}
+            ans = ">" if a_cnt > b_cnt else ("<" if a_cnt < b_cnt else "=")
+            q = f"Compare{tag}: A ? B"
+        return {"q": q, "a": ans, "kind": "compare_pair", "vals": {"asset": asset, "a": a_cnt, "b": b_cnt}}
 
-    if mode == "compare_gt_lt":
-        a_cnt = rng.randint(1, max_count)
-        b_cnt = rng.randint(1, max_count)
-        if subtype == "circle_greater":
-            q = f"Greater{tag}: A or B?"
-            a = "A" if a_cnt > b_cnt else ("B" if b_cnt > a_cnt else "=")
-        elif subtype == "circle_less":
-            q = f"Less{tag}: A or B?"
-            a = "A" if a_cnt < b_cnt else ("B" if b_cnt < a_cnt else "=")
-        elif subtype == "equal_or_not":
-            q = f"Equal{tag}? Y / N"
-            a = "Y" if a_cnt == b_cnt else "N"
-        else:
-            q = f"Compare{tag}: A ___ B"
-            a = ">" if a_cnt > b_cnt else ("<" if a_cnt < b_cnt else "=")
-        return {"q": q, "a": a, "kind": "compare_pair", "vals": {"asset": asset, "a": a_cnt, "b": b_cnt}}
-
-    if mode == "sub_visual":
+    if mech == "sub_pair":
         low = max(2, min(max_sum, 4))
         total = rng.randint(low, max_sum)
         take = rng.randint(1, total - 1)
         ans = total - take
-        if subtype == "sub_missing":
-            q = f"{total} - ___ = {ans}{tag}"
-            a = str(take)
-        elif subtype == "sub_take_away":
-            q = f"Take {take} from {total}: ___"
-            a = str(ans)
-        elif subtype == "sub_check_left":
-            q = f"Left: {total} - {take} = ___"
-            a = str(ans)
-        else:
-            q = f"{total} - {take} = ___{tag}"
-            a = str(ans)
-        return {"q": q, "a": a, "kind": "sub_pair", "vals": {"asset": asset, "a": total, "b": take}}
+        q = f"Take {take} from {total}{tag}" if (page_idx % 2 == 1) else f"{total} - {take} = ?{tag}"
+        return {"q": q, "a": str(ans), "kind": "sub_pair", "vals": {"asset": asset, "a": total, "b": take}}
 
-    a_num = rng.randint(1, max(2, max_sum - 1))
-    b_num = rng.randint(1, max(1, max_sum - a_num))
-    total = a_num + b_num
-    if subtype == "add_missing_b":
-        q = f"{a_num} + ___ = {total}{tag}"
-        a = str(b_num)
-    elif subtype == "add_missing_a":
-        q = f"___ + {b_num} = {total}{tag}"
-        a = str(a_num)
-    elif subtype == "add_compare_sum":
-        q = f"Sum{tag}: {a_num} + {b_num} = ___"
-        a = str(total)
-    else:
-        q = f"{a_num} + {b_num} = ___{tag}"
-        a = str(total)
-    return {"q": q, "a": a, "kind": "add_pair", "vals": {"asset": asset, "a": a_num, "b": b_num}}
+    if mech == "missing_part":
+        low = max(3, min(max_sum, 5))
+        total = rng.randint(low, max_sum)
+        part = rng.randint(1, total - 1)
+        ans = total - part
+        return {"q": f"{part} + ? = {total}{tag}", "a": str(ans), "kind": "add_pair", "vals": {"asset": asset, "a": part, "b": ans}}
+
+    if mech == "add_pair":
+        a_num = rng.randint(1, max(2, max_sum - 1))
+        b_num = rng.randint(1, max(1, max_sum - a_num))
+        total = a_num + b_num
+        return {"q": f"{a_num} + {b_num} = ?{tag}", "a": str(total), "kind": "add_pair", "vals": {"asset": asset, "a": a_num, "b": b_num}}
+
+    cnt = rng.randint(1, max_count)
+    return {"q": f"Count{tag}", "a": str(cnt), "kind": "count", "vals": {"asset": asset, "count": cnt}}
 
 
 def generate_pages_python(
@@ -237,7 +282,7 @@ def generate_pages_python(
     seed: int | None = None,
     grade: str = "",
     variety_mode: str = "Balanced Variety",
-    visual_mode: str = "auto_math",
+    visual_mode: str = "topic_driven",
     asset_names: list[str] | None = None,
     category_label: str = "general",
     items_per_page: int = 12,
@@ -250,50 +295,41 @@ def generate_pages_python(
         cleaned_assets = list(DEFAULT_ASSETS)
 
     max_count, max_sum = _resolve_bounds(grade, design_data)
-    detected_mode = _detect_mode_from_design(design_data, visual_mode)
-    is_strict_auto = visual_mode == "auto_math" and detected_mode == "auto_math"
-    page_plan = design_data.get("page_plan")
-    preferred_subtypes = design_data.get("subtypes") if isinstance(design_data.get("subtypes"), list) else None
+    mechanics = _extract_topic_mechanics(design_data, visual_mode)
+    blueprints = design_data.get("page_blueprints") if isinstance(design_data.get("page_blueprints"), list) else []
     excluded_global = set(exclude_questions or ())
 
-    auto_pool = ["counting_objects", "more_or_less", "compare_gt_lt", "add_visual", "sub_visual"]
     pages = []
     used_signatures = set()
     last_border = None
 
     for p_idx in range(max(1, int(num_pages))):
-        if isinstance(page_plan, list) and p_idx < len(page_plan):
-            planned = str(page_plan[p_idx]).strip().lower()
-            mode = planned if planned in SUBTYPES_BY_MODE else (rng.choice(auto_pool) if is_strict_auto else detected_mode)
-        elif is_strict_auto:
-            mode = auto_pool[p_idx % len(auto_pool)]
-        else:
-            mode = detected_mode
+        bp = blueprints[p_idx] if p_idx < len(blueprints) and isinstance(blueprints[p_idx], dict) else {}
+        primary_mech = str(bp.get("mechanic") or mechanics[p_idx % len(mechanics)]).strip().lower()
+        if primary_mech not in ALL_MECHANICS:
+            primary_mech = mechanics[p_idx % len(mechanics)]
 
-        subtype = _pick_subtype(rng, mode, p_idx, variety_mode, preferred_subtypes=preferred_subtypes)
-        border = _pick_border(rng, last_border)
+        border = str(bp.get("border") or _pick_border(rng, last_border))
         last_border = border
-        layout = "grid_2x6" if p_idx % 3 != 1 else ("grid_2x5_feature" if p_idx % 3 == 1 else "compact_3x4")
+        layout = str(bp.get("layout") or ("compact_3x4" if p_idx % 3 == 2 else "grid_2x6"))
 
         questions = []
         page_seen = set()
 
-        for _ in range(items_per_page):
-            q_mode = rng.choice(auto_pool) if is_strict_auto else mode
-            q_subtype = _pick_subtype(rng, q_mode, p_idx, variety_mode, preferred_subtypes=preferred_subtypes)
+        for item_idx in range(items_per_page):
+            mech = _pick_mechanic(rng, mechanics, primary_mech, p_idx, variety_mode, item_idx)
             chosen = None
             for _attempt in range(40):
-                asset = rng.choice(cleaned_assets)
-                item = _build_question(
+                item = _build_universal_question(
                     rng,
-                    q_mode,
-                    q_subtype,
-                    asset,
+                    mech,
+                    cleaned_assets,
                     max_count,
                     max_sum,
+                    p_idx,
                     show_asset_tag=bool(asset_names),
                 )
-                sig = (q_mode, item["q"], item["a"])
+                sig = (mech, item["q"], item["a"])
                 q_key = (item["q"], item["a"])
 
                 if sig in page_seen:
@@ -310,14 +346,13 @@ def generate_pages_python(
                 break
 
             if chosen is None:
-                asset = rng.choice(cleaned_assets)
-                chosen = _build_question(
+                chosen = _build_universal_question(
                     rng,
-                    q_mode,
-                    q_subtype,
-                    asset,
+                    mech,
+                    cleaned_assets,
                     max_count,
                     max_sum,
+                    p_idx,
                     show_asset_tag=bool(asset_names),
                 )
 
@@ -325,8 +360,8 @@ def generate_pages_python(
 
         pages.append({
             "page_num": p_idx + 1,
-            "mode": mode,
-            "subtype": subtype,
+            "mode": primary_mech,
+            "subtype": primary_mech,
             "border": border,
             "layout": layout,
             "questions": questions,
